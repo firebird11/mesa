@@ -114,6 +114,11 @@ fn get_enabled_devs() -> HashMap<String, u32> {
         res.insert("panthor".to_owned(), res["panfrost"]);
     }
 
+    // freedreno on Android's KGSL kernel driver registers as "kgsl"
+    if res.contains_key("msm") && !res.contains_key("kgsl") {
+        res.insert("kgsl".to_owned(), res["msm"]);
+    }
+
     res
 }
 
