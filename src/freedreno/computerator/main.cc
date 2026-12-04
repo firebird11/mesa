@@ -21,6 +21,7 @@
  * SOFTWARE.
  */
 
+#include <fcntl.h>
 #include <getopt.h>
 #include <inttypes.h>
 #include <locale.h>
@@ -247,6 +248,14 @@ main(int argc, char **argv)
    }
 
    struct fd_device *dev = fd_device_open();
+   if (!dev) {
+      /* No msm DRM node: assume KGSL (fd_device_new detects it). */
+      int kfd = open("/dev/kgsl-3d0", O_RDWR | O_CLOEXEC);
+      if (kfd >= 0)
+         dev = fd_device_new(kfd);
+   }
+   if (!dev)
+      errx(-1, "no msm DRM or KGSL device");
    struct fd_pipe *pipe = fd_pipe_new(dev, FD_PIPE_3D);
 
    const struct fd_dev_id *dev_id = fd_pipe_dev_id(pipe);
@@ -282,7 +291,18 @@ main(int argc, char **argv)
              kernel->buf_types[i] == KERNEL_BUF_UBO ? "UBO" : "SSBO");
       kernel->bufs[i] = fd_bo_new(dev, kernel->buf_sizes[i] * 4, 0, "buf[%d]", i);
 
-      if (kernel->buf_init_data[i]) {
+      char envname[32];
+      snprintf(envname, sizeof(envname), "CT_BUF%d", i);
+      if (getenv(envname)) {
+         /* CT_BUF<i>=file: initial contents (avoids huge inline @buf lists) */
+         FILE *f = fopen(getenv(envname), "rb");
+         if (!f)
+            err(1, "%s", getenv(envname));
+         void *map = fd_bo_map(kernel->bufs[i]);
+         if (fread(map, 1, kernel->buf_sizes[i] * 4, f) == 0)
+            errx(1, "empty %s", getenv(envname));
+         fclose(f);
+      } else if (kernel->buf_init_data[i]) {
          fd_bo_cpu_prep(kernel->bufs[i], pipe, FD_BO_PREP_WRITE);
          void *map = fd_bo_map(kernel->bufs[i]);
          memcpy(map, kernel->buf_init_data[i], kernel->buf_sizes[i] * 4);
@@ -322,6 +342,17 @@ main(int argc, char **argv)
       fd_bo_cpu_prep(kernel->bufs[i], pipe, FD_BO_PREP_READ);
       void *map = fd_bo_map(kernel->bufs[i]);
 
+      if (getenv("CT_OUT")) {
+         /* CT_OUT=prefix: write buffers to <prefix>.<i>.bin instead of dumping */
+         char path[512];
+         snprintf(path, sizeof(path), "%s.%d.bin", getenv("CT_OUT"), i);
+         FILE *f = fopen(path, "wb");
+         if (!f)
+            err(1, "%s", path);
+         fwrite(map, 1, kernel->buf_sizes[i] * 4, f);
+         fclose(f);
+         continue;
+      }
       printf("buf[%d]:\n", i);
       dump_hex(map, kernel->buf_sizes[i] * 4);
       dump_float(map, kernel->buf_sizes[i] * 4);

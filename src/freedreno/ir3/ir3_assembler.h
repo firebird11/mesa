@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define MAX_BUFS 4
+#define MAX_BUFS 16
 
 #ifdef __cplusplus
 extern "C" {

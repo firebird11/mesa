@@ -1,3 +1,6 @@
+#include <stdlib.h>
+#include <stdio.h>
+#include <err.h>
 /*
  * Copyright © 2020 Google, Inc.
  *
@@ -52,6 +55,36 @@ ir3_asm_assemble(struct ir3_compiler *c, FILE *in)
           sizeof(kernel->base.buf_init_data));
 
    unsigned sz = v->info.size;
+
+   /* CT_RAWBIN=file: run this pre-built ISA instead of the assembled body
+    * (headers still come from the asm). CT_FULLREGS/CT_HALFREGS set the
+    * register footprint the raw code needs.
+    */
+   const char *raw = getenv("CT_RAWBIN");
+   if (raw) {
+      FILE *f = fopen(raw, "rb");
+      if (!f)
+         err(-1, "%s", raw);
+      fseek(f, 0, SEEK_END);
+      long rsz = ftell(f);
+      fseek(f, 0, SEEK_SET);
+      unsigned align_bytes = c->instr_align * 8;
+      sz = MAX2(align(rsz, align_bytes), (long)(rsz + 4 * 8));
+      sz = align(sz, align_bytes);
+      uint32_t *buf = (uint32_t *)calloc(1, sz); /* zero = nop */
+      if (fread(buf, 1, rsz, f) != (size_t)rsz)
+         errx(-1, "short read %s", raw);
+      fclose(f);
+      kernel->bin = buf;
+      v->bin = buf;
+      v->info.size = sz;
+      v->info.instrs_count = rsz / 8;
+      v->instrlen = sz / align_bytes;
+      if (getenv("CT_FULLREGS"))
+         v->info.max_reg = atoi(getenv("CT_FULLREGS")) - 1;
+      if (getenv("CT_HALFREGS"))
+         v->info.max_half_reg = atoi(getenv("CT_HALFREGS")) - 1;
+   }
 
    v->bo = fd_bo_new(c->dev, sz, FD_BO_NOMAP, "%s", ir3_shader_stage(v));
 

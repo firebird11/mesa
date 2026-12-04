@@ -140,7 +140,7 @@ cs_program_emit_regs(fd_cs &cs, struct kernel *kernel)
    struct ir3_shader_variant *v = ir3_kernel->v;
    const unsigned *local_size = kernel->local_size;
    const struct ir3_info *i = &v->info;
-   enum a6xx_threadsize thrsz = i->double_threadsize ? THREAD128 : THREAD64;
+   enum a6xx_threadsize thrsz = getenv("CT_THREAD") ? (atoi(getenv("CT_THREAD")) == 128 ? THREAD128 : THREAD64) : (i->double_threadsize ? THREAD128 : THREAD64);
    fd_crb crb(cs, 25);
 
    crb.add(A6XX_SP_MODE_CNTL(
@@ -176,7 +176,7 @@ cs_program_emit_regs(fd_cs &cs, struct kernel *kernel)
       .branchstack = ir3_shader_branchstack_hw(v),
       .threadsize = thrsz,
       .earlypreamble = v->early_preamble,
-      .mergedregs = v->mergedregs,
+      .mergedregs = getenv("CT_MERGED") ? !!atoi(getenv("CT_MERGED")) : v->mergedregs,
    ));
 
    if (CHIP >= A7XX) {
@@ -204,11 +204,22 @@ cs_program_emit_regs(fd_cs &cs, struct kernel *kernel)
       ir3_find_sysval_regid(v, SYSTEM_VALUE_LOCAL_INVOCATION_ID);
    work_group_id = ir3_find_sysval_regid(v, SYSTEM_VALUE_WORKGROUP_ID);
 
+   /* CT_WGID/CT_WGSIZE/CT_WGOFFSET=<hex regid>: the Qualcomm CL ABI wants
+    * workgroup id, size and id*size (offset) preloaded in high regs.
+    */
+   uint32_t wg_size_reg = INVALID_REG, wg_offset_reg = INVALID_REG;
+   if (getenv("CT_WGID"))
+      work_group_id = strtoul(getenv("CT_WGID"), NULL, 16);
+   if (getenv("CT_WGSIZE"))
+      wg_size_reg = strtoul(getenv("CT_WGSIZE"), NULL, 16);
+   if (getenv("CT_WGOFFSET"))
+      wg_offset_reg = strtoul(getenv("CT_WGOFFSET"), NULL, 16);
+
    if (CHIP == A6XX) {
       crb.add(SP_CS_CONST_CONFIG_0(CHIP,
          .wgidconstid = work_group_id,
-         .wgsizeconstid = INVALID_REG,
-         .wgoffsetconstid = INVALID_REG,
+         .wgsizeconstid = wg_size_reg,
+         .wgoffsetconstid = wg_offset_reg,
          .localidregid = local_invocation_id,
       ));
       crb.add(SP_CS_WGE_CNTL(CHIP,
@@ -233,8 +244,8 @@ cs_program_emit_regs(fd_cs &cs, struct kernel *kernel)
    if (CHIP >= A7XX || a6xx_backend->info->props.has_lpac) {
       crb.add(A6XX_SP_CS_WIE_CNTL_0(
          .wgidconstid = work_group_id,
-         .wgsizeconstid = INVALID_REG,
-         .wgoffsetconstid = INVALID_REG,
+         .wgsizeconstid = wg_size_reg,
+         .wgoffsetconstid = wg_offset_reg,
          .localidregid = local_invocation_id,
       ));
 

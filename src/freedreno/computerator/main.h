@@ -17,7 +17,7 @@
 
 #include "ir3/ir3_assembler.h"
 
-#define MAX_BUFS 4
+#define MAX_BUFS 16
 
 struct kernel {
    /* filled in by backend when shader is assembled: */
