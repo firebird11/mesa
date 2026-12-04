@@ -782,6 +782,8 @@ fn compile_nir_to_args(
 
     nir_pass!(nir, rusticl_insert_libclc_config);
 
+    // Qualcomm accelerated image built-ins, before their helpers get inlined
+    nir_pass!(nir, rusticl_lower_qcom_image_ops);
     nir.inline(lib_clc);
     nir = nir
         .cleanup_functions()

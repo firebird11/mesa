@@ -293,3 +293,24 @@ impl QcomProgram {
         CString::new(src).unwrap()
     }
 }
+
+/// Qualcomm OpenCL C built-ins (cl_qcom_accelerated_image_ops) used by Android camera kernels.
+/// Each forwards to a `noinline` `__rusticl_qcom_*` helper; `rusticl_lower_qcom_image_ops`
+/// replaces calls to the helpers with the hardware texture op before functions are inlined.
+/// The helper bodies are placeholders and never run.
+pub const QCOM_BUILTINS_CLC: &str = "\
+typedef float2 qcom_box_size_t;
+__attribute__((noinline)) float4 __rusticl_qcom_box_filter_f(read_only image2d_t i, sampler_t s, float2 c, float2 b)
+{ return read_imagef(i, s, c) * (b.x + b.y); }
+__attribute__((overloadable, always_inline)) float4 qcom_box_filter_imagef(read_only image2d_t i, sampler_t s, float2 c, qcom_box_size_t b)
+{ return __rusticl_qcom_box_filter_f(i, s, c, b); }
+__attribute__((overloadable, always_inline)) float4 qcom_box_filter_imagef(read_only image2d_t i, sampler_t s, int2 c, qcom_box_size_t b)
+{ return __rusticl_qcom_box_filter_f(i, s, convert_float2(c), b); }
+#ifdef cl_khr_fp16
+#pragma OPENCL EXTENSION cl_khr_fp16 : enable
+__attribute__((overloadable, always_inline)) half4 qcom_box_filter_imageh(read_only image2d_t i, sampler_t s, float2 c, qcom_box_size_t b)
+{ return convert_half4(__rusticl_qcom_box_filter_f(i, s, c, b)); }
+__attribute__((overloadable, always_inline)) half4 qcom_box_filter_imageh(read_only image2d_t i, sampler_t s, int2 c, qcom_box_size_t b)
+{ return convert_half4(__rusticl_qcom_box_filter_f(i, s, convert_float2(c), b)); }
+#endif
+";

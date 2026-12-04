@@ -205,3 +205,56 @@ rusticl_insert_libclc_config(nir_shader *shader)
 
     return true;
 }
+
+/*
+ * Qualcomm accelerated image built-ins (cl_qcom_accelerated_image_ops, see
+ * core/qcom.rs): replace calls to the noinline __rusticl_qcom_* helpers with
+ * the matching texture op before functions get inlined. The helpers take
+ * (return pointer, image, sampler, vec2 coord, vec2 size).
+ */
+static bool
+lower_qcom_image_op(nir_builder *b, nir_instr *instr, void *data)
+{
+   if (instr->type != nir_instr_type_call)
+      return false;
+
+   nir_call_instr *call = nir_instr_as_call(instr);
+   const char *name = call->callee->name;
+   if (!name || !strstr(name, "__rusticl_qcom_box_filter_f") || call->num_params != 5)
+      return false;
+
+   b->cursor = nir_before_instr(instr);
+
+   nir_deref_instr *img =
+      nir_build_deref_cast(b, call->params[1].ssa, nir_var_image,
+                           glsl_image_type(GLSL_SAMPLER_DIM_2D, false, GLSL_TYPE_FLOAT), 0);
+   nir_deref_instr *smp =
+      nir_build_deref_cast(b, call->params[2].ssa, nir_var_uniform,
+                           glsl_bare_sampler_type(), 0);
+
+   nir_tex_instr *tex = nir_tex_instr_create(b->shader, 4);
+   tex->op = nir_texop_box_filter_qcom;
+   tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   tex->dest_type = nir_type_float32;
+   tex->coord_components = 2;
+   tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_texture_deref, &img->def);
+   tex->src[1] = nir_tex_src_for_ssa(nir_tex_src_sampler_deref, &smp->def);
+   tex->src[2] = nir_tex_src_for_ssa(nir_tex_src_coord, call->params[3].ssa);
+   tex->src[3] = nir_tex_src_for_ssa(nir_tex_src_box_size, call->params[4].ssa);
+   nir_def_init(&tex->instr, &tex->def, 4, 32);
+   nir_builder_instr_insert(b, &tex->instr);
+
+   nir_deref_instr *ret =
+      nir_build_deref_cast(b, call->params[0].ssa, nir_var_function_temp,
+                           glsl_vec4_type(), 0);
+   nir_store_deref(b, ret, &tex->def, 0xf);
+
+   nir_instr_remove(instr);
+   return true;
+}
+
+bool
+rusticl_lower_qcom_image_ops(nir_shader *nir)
+{
+   return nir_shader_instructions_pass(nir, lower_qcom_image_op, nir_metadata_none, NULL);
+}

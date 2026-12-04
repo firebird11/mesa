@@ -8,6 +8,7 @@ use crate::core::device::*;
 use crate::core::kernel::*;
 use crate::core::platform::Platform;
 use crate::core::qcom::QcomProgram;
+use crate::core::qcom::QCOM_BUILTINS_CLC;
 use crate::core::version::CLVersion;
 use crate::impl_cl_type_trait;
 
@@ -847,6 +848,17 @@ impl Program {
             }
             ProgramSourceType::Src(src) => {
                 let clang_args = options.get_clang_args(device);
+                // Qualcomm Adreno built-ins used by Android camera kernels (see qcom.rs)
+                let qcom_src;
+                let src = if cfg!(target_os = "android") {
+                    let mut s = QCOM_BUILTINS_CLC.as_bytes().to_vec();
+                    s.extend_from_slice(b"#line 1\n");
+                    s.extend_from_slice(src.as_bytes());
+                    qcom_src = CString::new(s).unwrap();
+                    &qcom_src
+                } else {
+                    src
+                };
                 let headers: Vec<_> = headers
                     .iter()
                     .map(|header| {
