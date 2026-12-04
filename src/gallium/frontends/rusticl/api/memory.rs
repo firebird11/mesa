@@ -918,6 +918,10 @@ fn create_image_with_properties(
     image_desc: *const cl_image_desc,
     host_ptr: *mut ::std::os::raw::c_void,
 ) -> CLResult<cl_mem> {
+    if !image_desc.is_null() && unsafe { (*image_desc).image_type } == CL_MEM_OBJECT_WEIGHT_IMAGE_QCOM {
+        return create_weight_image_qcom(context, properties, flags, image_format, image_desc, host_ptr);
+    }
+
     let c = Context::arc_from_raw(context)?;
 
     // CL_INVALID_OPERATION if there are no devices in context that support images (i.e.
@@ -972,6 +976,93 @@ fn create_image_with_properties(
     }
 
     Ok(MemBase::new_image(c, parent, flags, format, desc, elem_size, host_ptr, props)?.into_cl())
+}
+
+// cl_qcom_accelerated_image_ops weight images (cl_weight_image_desc_qcom = cl_image_desc followed by
+// cl_weight_desc_qcom). Stored as a 2D image with one extra row holding center_x, center_y and the
+// separable flag, which qcom_convolve_imagef (core/qcom.rs) reads back.
+const CL_MEM_OBJECT_WEIGHT_IMAGE_QCOM: cl_mem_object_type = 0x4110;
+const CL_WEIGHT_IMAGE_SEPARABLE_QCOM: cl_bitfield = 1;
+
+#[repr(C)]
+struct WeightImageDescQcom {
+    image_desc: cl_image_desc,
+    center_coord_x: usize,
+    center_coord_y: usize,
+    flags: cl_bitfield,
+}
+
+fn create_weight_image_qcom(
+    context: cl_context,
+    properties: *const cl_mem_properties,
+    flags: cl_mem_flags,
+    image_format: *const cl_image_format,
+    image_desc: *const cl_image_desc,
+    host_ptr: *mut c_void,
+) -> CLResult<cl_mem> {
+    let wd = unsafe { &*image_desc.cast::<WeightImageDescQcom>() };
+    let (_, elem_size) = validate_image_format(image_format)?;
+    let elem_size = usize::from(elem_size);
+    let (w, h) = (wd.image_desc.image_width, wd.image_desc.image_height);
+    // shortcut: weights must come with the create call (COPY/USE_HOST_PTR, as every known user
+    // does); support empty weight images only if a client writes them later.
+    if host_ptr.is_null() || w == 0 || h == 0 || w > 2048 || h > 2048 {
+        return Err(CL_INVALID_HOST_PTR);
+    }
+    let meta = [
+        wd.center_coord_x as u32,
+        wd.center_coord_y as u32,
+        (wd.flags & CL_WEIGHT_IMAGE_SEPARABLE_QCOM != 0) as u32,
+    ];
+    let encode = |n: u32| -> Vec<u8> {
+        match elem_size {
+            2 => small_uint_to_f16(n).to_le_bytes().to_vec(),
+            _ => (n as f32).to_le_bytes().to_vec(),
+        }
+    };
+    if elem_size != 2 && elem_size != 4 {
+        return Err(CL_IMAGE_FORMAT_NOT_SUPPORTED);
+    }
+    let row = w * elem_size;
+    let pitch = if wd.image_desc.image_row_pitch != 0 {
+        wd.image_desc.image_row_pitch
+    } else {
+        row
+    };
+    let mut data = Vec::with_capacity(row * (h + 1));
+    for y in 0..h {
+        data.extend_from_slice(unsafe {
+            std::slice::from_raw_parts(host_ptr.cast::<u8>().add(y * pitch), row)
+        });
+    }
+    for x in 0..w {
+        data.extend(encode(meta.get(x).copied().unwrap_or(0)));
+    }
+    let desc = cl_image_desc {
+        image_type: CL_MEM_OBJECT_IMAGE2D,
+        image_width: w,
+        image_height: h + 1,
+        ..Default::default()
+    };
+    let flags = (flags & !cl_mem_flags::from(CL_MEM_USE_HOST_PTR))
+        | cl_mem_flags::from(CL_MEM_COPY_HOST_PTR);
+    create_image_with_properties(
+        context,
+        properties,
+        flags,
+        image_format,
+        &desc,
+        data.as_mut_ptr().cast(),
+    )
+}
+
+// exact for the small integers (< 2048) of the weight image metadata row
+fn small_uint_to_f16(n: u32) -> u16 {
+    if n == 0 {
+        return 0;
+    }
+    let e = 31 - n.leading_zeros();
+    (((e + 15) << 10) | ((n << (10 - e)) & 0x3ff)) as u16
 }
 
 #[cl_entrypoint(clCreateImage)]

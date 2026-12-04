@@ -306,11 +306,42 @@ __attribute__((overloadable, always_inline)) float4 qcom_box_filter_imagef(read_
 { return __rusticl_qcom_box_filter_f(i, s, c, b); }
 __attribute__((overloadable, always_inline)) float4 qcom_box_filter_imagef(read_only image2d_t i, sampler_t s, int2 c, qcom_box_size_t b)
 { return __rusticl_qcom_box_filter_f(i, s, convert_float2(c), b); }
+typedef image2d_t qcom_weight_image_t;
+/* Weight images are created by rusticl with one extra row: (center_x, center_y, separable).
+ * Software convolution until the a6xx texture-unit form is emitted. Taps start at
+ * floor(coord) - center, each sampled at its texel centre with the caller's sampler.
+ * shortcut: assumes an unnormalized sampler, as every known caller uses. */
+float4 __rusticl_qcom_convolve_f(read_only image2d_t i, sampler_t s, float2 c, read_only image2d_t w)
+{
+   const sampler_t ws = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_NEAREST;
+   int kw = get_image_width(w), kh = get_image_height(w) - 1;
+   int cx = (int)read_imagef(w, ws, (int2)(0, kh)).x;
+   int cy = (int)read_imagef(w, ws, (int2)(1, kh)).x;
+   bool sep = read_imagef(w, ws, (int2)(2, kh)).x != 0.0f;
+   int ny = sep ? kw : kh;
+   float2 o = floor(c) - (float2)(cx, cy) + 0.5f;
+   float4 acc = (float4)(0.0f);
+   for (int y = 0; y < ny; y++)
+      for (int x = 0; x < kw; x++) {
+         float k = sep ? read_imagef(w, ws, (int2)(x, 0)).x * read_imagef(w, ws, (int2)(y, 1)).x
+                       : read_imagef(w, ws, (int2)(x, y)).x;
+         acc += k * read_imagef(i, s, o + (float2)(x, y));
+      }
+   return acc;
+}
+__attribute__((overloadable, always_inline)) float4 qcom_convolve_imagef(read_only image2d_t i, sampler_t s, float2 c, qcom_weight_image_t w)
+{ return __rusticl_qcom_convolve_f(i, s, c, w); }
+__attribute__((overloadable, always_inline)) float4 qcom_convolve_imagef(read_only image2d_t i, sampler_t s, int2 c, qcom_weight_image_t w)
+{ return __rusticl_qcom_convolve_f(i, s, convert_float2(c), w); }
 #ifdef cl_khr_fp16
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 __attribute__((overloadable, always_inline)) half4 qcom_box_filter_imageh(read_only image2d_t i, sampler_t s, float2 c, qcom_box_size_t b)
 { return convert_half4(__rusticl_qcom_box_filter_f(i, s, c, b)); }
 __attribute__((overloadable, always_inline)) half4 qcom_box_filter_imageh(read_only image2d_t i, sampler_t s, int2 c, qcom_box_size_t b)
 { return convert_half4(__rusticl_qcom_box_filter_f(i, s, convert_float2(c), b)); }
+__attribute__((overloadable, always_inline)) half4 qcom_convolve_imageh(read_only image2d_t i, sampler_t s, float2 c, qcom_weight_image_t w)
+{ return convert_half4(__rusticl_qcom_convolve_f(i, s, c, w)); }
+__attribute__((overloadable, always_inline)) half4 qcom_convolve_imageh(read_only image2d_t i, sampler_t s, int2 c, qcom_weight_image_t w)
+{ return convert_half4(__rusticl_qcom_convolve_f(i, s, convert_float2(c), w)); }
 #endif
 ";
