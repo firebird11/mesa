@@ -254,6 +254,11 @@ fd6_native_compute_state_create(struct pipe_context *pctx,
 
    struct ir3_shader_variant *v = shader->variants;
 
+   /* OpenCL kernels: CL isam mode (out-of-bounds isam returns 0, as the vendor
+    * driver programs it), not the GL mode of the assembler's compute type. */
+   shader->type = MESA_SHADER_KERNEL;
+   v->type = MESA_SHADER_KERNEL;
+
    /* Swap in the native code. */
    unsigned align_bytes = compiler->instr_align * 8;
    unsigned isa_bytes = n->isa_instrs * 8;
@@ -294,11 +299,11 @@ fd6_native_compute_state_create(struct pipe_context *pctx,
    cp->arg_dwords = 4 * n->num_args;
    cp->num_images = n->num_images;
    if (n->num_images) {
-      /* image reads without a sampler, as the Qualcomm driver does them:
-       * nearest, texel coords, zero outside the image (clamp to border 0)
+      /* image reads without a sampler, with the vendor driver's sampler
+       * (captured: nearest, unnormalized, clamp to edge)
        */
       struct pipe_sampler_state ss = {};
-      ss.wrap_s = ss.wrap_t = ss.wrap_r = PIPE_TEX_WRAP_CLAMP_TO_BORDER;
+      ss.wrap_s = ss.wrap_t = ss.wrap_r = PIPE_TEX_WRAP_CLAMP_TO_EDGE;
       ss.min_img_filter = ss.mag_img_filter = PIPE_TEX_FILTER_NEAREST;
       ss.min_mip_filter = PIPE_TEX_MIPFILTER_NONE;
       ss.unnormalized_coords = true;
