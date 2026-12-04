@@ -9,6 +9,11 @@ use crate::core::device::*;
 use crate::core::gl::*;
 use crate::core::platform::*;
 
+// cl_qcom_priority_hint (not in the Khronos headers; seen from camera libraries)
+const CONTEXT_PRIORITY_HINT_QCOM: u32 = 0x40c9;
+const PRIORITY_HINT_HIGH_QCOM: u32 = 0x40ca;
+const PRIORITY_HINT_LOW_QCOM: u32 = 0x40cc;
+
 use mesa_rust::pipe::screen::UUID_SIZE;
 use mesa_rust_util::properties::Properties;
 use rusticl_opencl_gen::*;
@@ -94,6 +99,17 @@ pub fn get_gl_context_info_khr(
             CL_GLX_DISPLAY_KHR => {
                 glx_display = val as *mut _;
             }
+            // cl_qcom_perf_hint / cl_qcom_priority_hint, passed by Android camera libraries; hints only
+            CL_CONTEXT_PERF_HINT_QCOM => {
+                if !(CL_PERF_HINT_HIGH_QCOM..=CL_PERF_HINT_LOW_QCOM).contains(&(val as u32)) {
+                    return Err(CL_INVALID_PROPERTY);
+                }
+            }
+            CONTEXT_PRIORITY_HINT_QCOM => {
+                if !(PRIORITY_HINT_HIGH_QCOM..=PRIORITY_HINT_LOW_QCOM).contains(&(val as u32)) {
+                    return Err(CL_INVALID_PROPERTY);
+                }
+            }
             // CL_INVALID_PROPERTY if context property name in properties is not a supported property name
             _ => return Err(CL_INVALID_PROPERTY),
         }
@@ -160,6 +176,17 @@ fn create_context(
             }
             CL_GLX_DISPLAY_KHR => {
                 glx_display = val as *mut _;
+            }
+            // cl_qcom_perf_hint / cl_qcom_priority_hint, passed by Android camera libraries; hints only
+            CL_CONTEXT_PERF_HINT_QCOM => {
+                if !(CL_PERF_HINT_HIGH_QCOM..=CL_PERF_HINT_LOW_QCOM).contains(&(val as u32)) {
+                    return Err(CL_INVALID_PROPERTY);
+                }
+            }
+            CONTEXT_PRIORITY_HINT_QCOM => {
+                if !(PRIORITY_HINT_HIGH_QCOM..=PRIORITY_HINT_LOW_QCOM).contains(&(val as u32)) {
+                    return Err(CL_INVALID_PROPERTY);
+                }
             }
             // CL_INVALID_PROPERTY if context property name in properties is not a supported property name
             _ => return Err(CL_INVALID_PROPERTY),
