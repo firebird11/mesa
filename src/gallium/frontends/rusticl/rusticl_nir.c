@@ -220,10 +220,46 @@ lower_qcom_image_op(nir_builder *b, nir_instr *instr, void *data)
 
    nir_call_instr *call = nir_instr_as_call(instr);
    const char *name = call->callee->name;
-   if (!name || !strstr(name, "__rusticl_qcom_box_filter_f") || call->num_params != 5)
+   if (!name || call->num_params != 5)
+      return false;
+   bool box = strstr(name, "__rusticl_qcom_box_filter_f") != NULL;
+   bool conv = strstr(name, "__rusticl_qcom_convolve_f") != NULL;
+   if (!box && !conv)
       return false;
 
    b->cursor = nir_before_instr(instr);
+
+   if (conv) {
+      /* (ret, image, sampler, coord, weight image) */
+      nir_deref_instr *img =
+         nir_build_deref_cast(b, call->params[1].ssa, nir_var_image,
+                              glsl_image_type(GLSL_SAMPLER_DIM_2D, false, GLSL_TYPE_FLOAT), 0);
+      nir_deref_instr *smp =
+         nir_build_deref_cast(b, call->params[2].ssa, nir_var_uniform,
+                              glsl_bare_sampler_type(), 0);
+      nir_deref_instr *wgt =
+         nir_build_deref_cast(b, call->params[4].ssa, nir_var_image,
+                              glsl_image_type(GLSL_SAMPLER_DIM_2D, false, GLSL_TYPE_FLOAT), 0);
+
+      nir_tex_instr *tex = nir_tex_instr_create(b->shader, 4);
+      tex->op = nir_texop_sample_weighted_qcom;
+      tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+      tex->dest_type = nir_type_float32;
+      tex->coord_components = 2;
+      tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_texture_deref, &img->def);
+      tex->src[1] = nir_tex_src_for_ssa(nir_tex_src_sampler_deref, &smp->def);
+      tex->src[2] = nir_tex_src_for_ssa(nir_tex_src_coord, call->params[3].ssa);
+      tex->src[3] = nir_tex_src_for_ssa(nir_tex_src_texture_2_deref, &wgt->def);
+      nir_def_init(&tex->instr, &tex->def, 4, 32);
+      nir_builder_instr_insert(b, &tex->instr);
+
+      nir_deref_instr *ret =
+         nir_build_deref_cast(b, call->params[0].ssa, nir_var_function_temp,
+                              glsl_vec4_type(), 0);
+      nir_store_deref(b, ret, &tex->def, 0xf);
+      nir_instr_remove(instr);
+      return true;
+   }
 
    nir_deref_instr *img =
       nir_build_deref_cast(b, call->params[1].ssa, nir_var_image,

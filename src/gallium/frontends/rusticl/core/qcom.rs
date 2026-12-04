@@ -326,7 +326,7 @@ typedef image2d_t qcom_weight_image_t;
  * Software convolution until the a6xx texture-unit form is emitted. Taps start at
  * floor(coord) - center, each sampled at its texel centre with the caller's sampler.
  * shortcut: assumes an unnormalized sampler, as every known caller uses. */
-float4 __rusticl_qcom_convolve_f(read_only image2d_t i, sampler_t s, float2 c, read_only image2d_t w)
+__attribute__((noinline)) float4 __rusticl_qcom_convolve_f(read_only image2d_t i, sampler_t s, float2 c, read_only image2d_t w)
 {
    const sampler_t ws = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_NEAREST;
    int kw = get_image_width(w), kh = get_image_height(w) - 1;

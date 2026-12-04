@@ -42,6 +42,7 @@ use std::os::raw::c_void;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::MutexGuard;
 
 struct Mapping<T> {
@@ -648,6 +649,8 @@ pub struct Image {
     pub image_desc: cl_image_desc,
     pub image_elem_size: u8,
     maps: Mutex<TrackedPointers<usize, Mapping<ImageMapping>>>,
+    /// cl_qcom_accelerated_image_ops weight image: [width, height, center_x, center_y, phases]
+    pub qcom_weight: OnceLock<[u8; 5]>,
 }
 
 impl Deref for Buffer {
@@ -1070,6 +1073,7 @@ impl MemBase {
             image_desc: api_image_desc,
             image_elem_size: image_elem_size,
             maps: Mutex::new(TrackedPointers::new()),
+            qcom_weight: OnceLock::new(),
         }))
     }
 
@@ -1195,6 +1199,7 @@ impl MemBase {
                 },
                 image_elem_size: gl_mem_props.pixel_size,
                 maps: Mutex::new(TrackedPointers::new()),
+                qcom_weight: OnceLock::new(),
             })
             .into_cl()
         })
@@ -2254,6 +2259,14 @@ impl Image {
         } else {
             res.pipe_sampler_view_template()
         };
+
+        if let Some(w) = self.qcom_weight.get() {
+            template.qcom_weight.width = w[0];
+            template.qcom_weight.height = w[1];
+            template.qcom_weight.center_x = w[2];
+            template.qcom_weight.center_y = w[3];
+            template.qcom_weight.num_phases = w[4];
+        }
 
         // Some drivers won't do it themselves.
         if self.image_format.image_channel_order == CL_INTENSITY {

@@ -1029,6 +1029,70 @@ fn create_weight_image_qcom(
     } else {
         row
     };
+
+    // Texture-unit convolution (default): the vendor layout, a linear R16_FLOAT image whose view
+    // carries the filter size and center. Separable: a 1D array with the horizontal taps in layer
+    // 0 and the vertical ones in layer 1; otherwise a w x h 2D image.
+    if !Platform::dbg().qcom_sw_image_ops {
+        let separable = wd.flags & CL_WEIGHT_IMAGE_SEPARABLE_QCOM != 0;
+        // FILTER_SIZE is 7 bits, FILTER_OFFSET 6 bits
+        if w > 127 || h > 127 || wd.center_coord_x > 63 || wd.center_coord_y > 63 {
+            return Err(CL_INVALID_IMAGE_DESCRIPTOR);
+        }
+        let half_at = |y: usize, x: usize| -> u16 {
+            let p = unsafe { host_ptr.cast::<u8>().add(y * pitch + x * elem_size) };
+            if elem_size == 2 {
+                u16::from_le_bytes(unsafe { [*p, *p.add(1)] })
+            } else {
+                f32_to_f16(f32::from_le_bytes(unsafe { [*p, *p.add(1), *p.add(2), *p.add(3)] }))
+            }
+        };
+        let rows = if separable { 2 } else { h };
+        let mut data: Vec<u8> = Vec::with_capacity(w * rows * 2);
+        for y in 0..rows {
+            for x in 0..w {
+                data.extend(half_at(y, x).to_le_bytes());
+            }
+        }
+        let desc = if separable {
+            cl_image_desc {
+                image_type: CL_MEM_OBJECT_IMAGE1D_ARRAY,
+                image_width: w,
+                image_array_size: 2,
+                ..Default::default()
+            }
+        } else {
+            cl_image_desc {
+                image_type: CL_MEM_OBJECT_IMAGE2D,
+                image_width: w,
+                image_height: h,
+                ..Default::default()
+            }
+        };
+        let format = cl_image_format {
+            image_channel_order: CL_R,
+            image_channel_data_type: CL_HALF_FLOAT,
+        };
+        // ALLOC_HOST_PTR: a linear (staging) resource, which the weight descriptor needs
+        let flags = (flags & !cl_mem_flags::from(CL_MEM_USE_HOST_PTR))
+            | cl_mem_flags::from(CL_MEM_COPY_HOST_PTR | CL_MEM_ALLOC_HOST_PTR);
+        let mem = create_image_with_properties(
+            context,
+            properties,
+            flags,
+            &format,
+            &desc,
+            data.as_mut_ptr().cast(),
+        )?;
+        let _ = Image::ref_from_raw(mem)?.qcom_weight.set([
+            w as u8,
+            h as u8,
+            wd.center_coord_x as u8,
+            wd.center_coord_y as u8,
+            1,
+        ]);
+        return Ok(mem);
+    }
     let mut data = Vec::with_capacity(row * (h + 1));
     for y in 0..h {
         data.extend_from_slice(unsafe {
@@ -1054,6 +1118,31 @@ fn create_weight_image_qcom(
         &desc,
         data.as_mut_ptr().cast(),
     )
+}
+
+// f32 -> f16 bits, round to nearest even (weights are small finite values)
+fn f32_to_f16(v: f32) -> u16 {
+    let b = v.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    let man = b & 0x7fffff;
+    if exp >= 31 {
+        return sign | 0x7c00;
+    }
+    if exp <= 0 {
+        if exp < -10 {
+            return sign;
+        }
+        let m = (man | 0x800000) >> (1 - exp);
+        let r = m >> 13;
+        let rem = m & 0x1fff;
+        let r = if rem > 0x1000 || (rem == 0x1000 && r & 1 != 0) { r + 1 } else { r };
+        return sign | r as u16;
+    }
+    let r = ((exp as u32) << 10) | (man >> 13);
+    let rem = man & 0x1fff;
+    let r = if rem > 0x1000 || (rem == 0x1000 && r & 1 != 0) { r + 1 } else { r };
+    sign | r as u16
 }
 
 // exact for the small integers (< 2048) of the weight image metadata row
