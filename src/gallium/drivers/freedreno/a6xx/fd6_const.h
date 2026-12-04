@@ -35,4 +35,7 @@ void fd6_emit_link_map(struct fd_context *ctx, fd_cs &cs,
                        const struct ir3_shader_variant *producer,
                        const struct ir3_shader_variant *consumer) assert_dt;
 
+void fd6_emit_const_user(fd_cs &cs, const struct ir3_shader_variant *v, uint32_t regid,
+                         uint32_t sizedwords, const uint32_t *dwords);
+
 #endif /* FD6_CONST_H */

@@ -12,6 +12,10 @@
 
 #include "compiler/shader_enums.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* bitmask of debug flags */
 enum debug_t {
    PRINT_RAW = 0x1, /* dump raw hexdump */
@@ -68,5 +72,9 @@ int try_disasm_a3xx_stat(const uint32_t *dwords, int sizedwords, int level,
 
 void disasm_a2xx_set_debug(enum debug_t debug);
 void disasm_a3xx_set_debug(enum debug_t debug);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* DISASM_H_ */

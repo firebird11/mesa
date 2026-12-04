@@ -803,6 +803,7 @@ enum pipe_shader_ir
 {
    PIPE_SHADER_IR_TGSI = 0,
    PIPE_SHADER_IR_NIR,
+   PIPE_SHADER_IR_NATIVE_QCOM, /**< struct pipe_qcom_native_cs (p_qcom_native.h) */
 };
 
 /** Shader caps not specific to any single stage */

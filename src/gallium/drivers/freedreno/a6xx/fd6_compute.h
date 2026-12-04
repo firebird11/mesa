@@ -11,10 +11,22 @@
 
 #include "pipe/p_context.h"
 
+struct pipe_qcom_native_arg;
+
 struct fd6_compute_state {
    void *hwcso;    /* ir3_shader_state */
    struct ir3_shader_variant *v;
    struct fd_ringbuffer *stateobj;
+
+   /* Native Qualcomm CL kernel (PIPE_SHADER_IR_NATIVE, see p_qcom_native.h):
+    * v is built from the raw ISA at create time and owned here.
+    */
+   bool native;
+   struct ir3_shader *native_shader;
+   uint32_t wgsize_regid, wgoffset_regid;
+   uint32_t num_args;
+   struct pipe_qcom_native_arg *args;
+   uint32_t arg_dwords;      /* const dwords covered by the arg slots, from c20 */
 };
 
 template <chip CHIP>

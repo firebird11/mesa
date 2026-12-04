@@ -8,7 +8,10 @@
 
 #include "drm/freedreno_ringbuffer.h"
 
+#include "pipe/p_qcom_native.h"
 #include "pipe/p_state.h"
+#include "util/u_upload_mgr.h"
+#include "util/ralloc.h"
 #include "util/simple_mtx.h"
 #include "util/u_dump.h"
 #include "u_tracepoints.h"
@@ -22,6 +25,12 @@
 #include "fd6_context.h"
 #include "fd6_emit.h"
 #include "fd6_pack.h"
+
+#include <ctype.h>
+
+#include "common/disasm.h"
+#include "ir3/ir3_assembler.h"
+#include "ir3/ir3_compiler.h"
 
 /* nregs: 2 */
 template <chip CHIP>
@@ -63,7 +72,9 @@ cs_program_emit_local_size(struct fd_screen *screen, fd_crb &crb,
 /* nregs: 9 */
 template <chip CHIP>
 static void
-cs_program_emit(struct fd_screen *screen, fd_crb &crb, struct ir3_shader_variant *v)
+cs_program_emit(struct fd_screen *screen, fd_crb &crb, struct ir3_shader_variant *v,
+                uint32_t wg_size_regid = INVALID_REG,
+                uint32_t wg_offset_regid = INVALID_REG)
    assert_dt
 {
    crb.add(SP_UPDATE_CNTL(CHIP,
@@ -104,8 +115,8 @@ cs_program_emit(struct fd_screen *screen, fd_crb &crb, struct ir3_shader_variant
    if (CHIP == A6XX) {
       crb.add(SP_CS_CONST_CONFIG_0(CHIP,
          .wgidconstid = work_group_id,
-         .wgsizeconstid = INVALID_REG,
-         .wgoffsetconstid = INVALID_REG,
+         .wgsizeconstid = wg_size_regid,
+         .wgoffsetconstid = wg_offset_regid,
          .localidregid = local_invocation_id,
       ));
       crb.add(SP_CS_WGE_CNTL(CHIP,
@@ -120,8 +131,8 @@ cs_program_emit(struct fd_screen *screen, fd_crb &crb, struct ir3_shader_variant
       if (screen->info->props.has_lpac) {
          crb.add(A6XX_SP_CS_WIE_CNTL_0(
             .wgidconstid = work_group_id,
-            .wgsizeconstid = INVALID_REG,
-            .wgoffsetconstid = INVALID_REG,
+            .wgsizeconstid = wg_size_regid,
+            .wgoffsetconstid = wg_offset_regid,
             .localidregid = local_invocation_id,
          ));
          crb.add(SP_CS_WIE_CNTL_1(CHIP,
@@ -133,8 +144,8 @@ cs_program_emit(struct fd_screen *screen, fd_crb &crb, struct ir3_shader_variant
       crb.add(SP_PS_WAVE_CNTL(CHIP, .threadsize = THREAD64));
       crb.add(A6XX_SP_CS_WIE_CNTL_0(
          .wgidconstid = work_group_id,
-         .wgsizeconstid = INVALID_REG,
-         .wgoffsetconstid = INVALID_REG,
+         .wgsizeconstid = wg_size_regid,
+         .wgoffsetconstid = wg_offset_regid,
          .localidregid = local_invocation_id,
       ));
       crb.add(SP_CS_WIE_CNTL_1(CHIP,
@@ -149,6 +160,183 @@ cs_program_emit(struct fd_screen *screen, fd_crb &crb, struct ir3_shader_variant
 
    if (!v->local_size_variable)
       cs_program_emit_local_size<CHIP>(screen, crb, v, v->local_size);
+}
+
+/*
+ * Native Qualcomm CL kernels (see p_qcom_native.h)
+ */
+
+#define QCOM_NATIVE_ARG_BASE 80 /* c20.x, in dwords */
+
+/* Register footprint of raw ISA: highest rN / hrN it names (r48+ are the
+ * preloaded sysval registers, not part of the footprint).
+ */
+static void
+qcom_native_footprint(struct fd_screen *screen, const uint64_t *isa, uint32_t instrs,
+                      int *max_full, int *max_half)
+{
+   char *txt = NULL;
+   size_t len = 0;
+   FILE *f = open_memstream(&txt, &len);
+
+   *max_full = *max_half = -1;
+   if (!f)
+      return;
+   disasm_a3xx((const uint32_t *)isa, instrs * 2, 0, f, screen->gpu_id);
+   fclose(f);
+
+   for (const char *p = txt; p && *p; p++) {
+      if (*p != 'r' || (p > txt && isalnum((unsigned char)p[-1]) && p[-1] != 'h'))
+         continue;
+      bool half = p > txt && p[-1] == 'h';
+      if (half && p > txt + 1 && isalnum((unsigned char)p[-2]))
+         continue;
+      char *end;
+      long n = strtol(p + 1, &end, 10);
+      if (end == p + 1 || *end != '.' || n >= 48)
+         continue;
+      if (half)
+         *max_half = MAX2(*max_half, (int)n);
+      else
+         *max_full = MAX2(*max_full, (int)n);
+   }
+   free(txt);
+}
+
+template <chip CHIP>
+static void *
+fd6_native_compute_state_create(struct pipe_context *pctx,
+                                const struct pipe_qcom_native_cs *n)
+{
+   struct fd_context *ctx = fd_context(pctx);
+   struct fd_screen *screen = ctx->screen;
+   struct ir3_compiler *compiler = (struct ir3_compiler *)screen->compiler;
+
+   /* Const slots: literals from the binary, zeroed arg slots (so constlen
+    * covers them); the assembler turns these into immediates.
+    */
+   uint32_t max_dword = QCOM_NATIVE_ARG_BASE + 4 * n->num_args;
+   for (unsigned i = 0; i < n->num_lits; i++)
+      max_dword = MAX2(max_dword, n->lits[i].const_dword + 1);
+   uint32_t vec4s = DIV_ROUND_UP(max_dword, 4);
+   uint32_t *cvals = (uint32_t *)calloc(vec4s * 4, 4);
+   bool *used = (bool *)calloc(vec4s, sizeof(bool));
+   for (unsigned i = 0; i < n->num_lits; i++) {
+      cvals[n->lits[i].const_dword] = n->lits[i].value;
+      used[n->lits[i].const_dword / 4] = true;
+   }
+   for (unsigned i = 0; i < n->num_args; i++)
+      used[n->args[i].const_dword / 4] = true;
+
+   char *hdr = NULL;
+   size_t hdr_len = 0;
+   FILE *hf = open_memstream(&hdr, &hdr_len);
+   fprintf(hf, "@localsize 1, 1, 1\n@invocationid(r%u.%c)\n@branchstack 16\n",
+           n->localid_regid >> 2, "xyzw"[n->localid_regid & 3]);
+   for (unsigned c = 0; c < vec4s; c++) {
+      if (used[c])
+         fprintf(hf, "@const(c%u.x) 0x%08x, 0x%08x, 0x%08x, 0x%08x\n", c,
+                 cvals[c * 4], cvals[c * 4 + 1], cvals[c * 4 + 2], cvals[c * 4 + 3]);
+   }
+   fprintf(hf, "end\nnop\n");
+   fclose(hf);
+   free(cvals);
+   free(used);
+
+   FILE *in = fmemopen(hdr, hdr_len, "r");
+   struct ir3_kernel_info kinfo = {};
+   struct ir3_shader *shader = in ? ir3_parse_asm(compiler, &kinfo, in) : NULL;
+   if (in)
+      fclose(in);
+   free(hdr);
+   if (!shader)
+      return NULL;
+
+   struct ir3_shader_variant *v = shader->variants;
+
+   /* Swap in the native code. */
+   unsigned align_bytes = compiler->instr_align * 8;
+   unsigned isa_bytes = n->isa_instrs * 8;
+   unsigned sz = align(isa_bytes + 4 * 8, align_bytes);
+   void *bin = rzalloc_size(v, sz); /* zero = nop */
+   memcpy(bin, n->isa, isa_bytes);
+   v->bin = (uint32_t *)bin;
+   v->info.size = sz;
+   v->info.instrs_count = n->isa_instrs;
+   v->instrlen = sz / align_bytes;
+
+   int max_full, max_half;
+   qcom_native_footprint(screen, n->isa, n->isa_instrs, &max_full, &max_half);
+   /* +2 covers (rptN)/(r) register runs the text scan does not expand */
+   v->info.max_reg = MIN2(max_full + 3, 47);
+   v->info.max_half_reg = MIN2(max_half + 3, 47);
+   v->mergedregs = false;
+   v->local_size_variable = true;
+   v->cs.local_invocation_id = n->localid_regid;
+   v->cs.work_group_id = n->wgid_regid;
+
+   v->bo = fd_bo_new(screen->dev, sz, FD_BO_NOMAP, "qcom-native-cs");
+   fd_bo_upload(v->bo, v->bin, 0, sz);
+   fd_bo_mark_for_dump(v->bo);
+
+   struct fd6_compute_state *cp =
+      (struct fd6_compute_state *)calloc(1, sizeof(*cp));
+   cp->native = true;
+   cp->native_shader = shader;
+   cp->v = v;
+   cp->wgsize_regid = n->wgsize_regid;
+   cp->wgoffset_regid = n->wgoffset_regid;
+   cp->num_args = n->num_args;
+   cp->args = (struct pipe_qcom_native_arg *)
+      malloc(n->num_args * sizeof(*cp->args));
+   memcpy(cp->args, n->args, n->num_args * sizeof(*cp->args));
+   cp->arg_dwords = 4 * n->num_args;
+
+   cp->stateobj = fd_ringbuffer_new_shareable_object(ctx->pipe, 0x1000);
+   fd_cs cs(cp->stateobj);
+   with_crb (cs, 9)
+      cs_program_emit<CHIP>(screen, crb, v, cp->wgsize_regid, cp->wgoffset_regid);
+   fd6_emit_shader<CHIP>(screen, cs, v);
+
+   return cp;
+}
+
+/* Copy the frontend's kernel input into the Qualcomm arg slots. */
+template <chip CHIP>
+static void
+fd6_emit_native_args(struct fd_context *ctx, fd_cs &cs, struct fd6_compute_state *cp)
+{
+   struct pipe_constant_buffer *cb = &ctx->constbuf[MESA_SHADER_COMPUTE].cb[0];
+   const uint8_t *in = (const uint8_t *)cb->user_buffer;
+
+   if (!in && cb->buffer)
+      in = (const uint8_t *)fd_bo_map(fd_resource(cb->buffer)->bo) + cb->buffer_offset;
+   if (!cp->arg_dwords)
+      return;
+
+   uint32_t *dw = (uint32_t *)calloc(cp->arg_dwords, 4);
+   for (unsigned i = 0; in && i < cp->num_args; i++) {
+      const struct pipe_qcom_native_arg *a = &cp->args[i];
+      uint32_t *dst = &dw[a->const_dword - QCOM_NATIVE_ARG_BASE];
+
+      if (a->kind == PIPE_QCOM_NATIVE_ARG_STRUCT) {
+         struct pipe_resource *res = NULL;
+         unsigned off = 0;
+         u_upload_data_ref(ctx->base.stream_uploader, 0, a->size, 64,
+                           in + a->input_offset, &off, &res);
+         if (!res)
+            continue;
+         struct fd_bo *bo = fd_resource(res)->bo;
+         uint64_t iova = fd_bo_get_iova(bo) + off;
+         cs.attach_bo(bo);
+         memcpy(dst, &iova, 8);
+         pipe_resource_reference(&res, NULL);
+      } else {
+         memcpy(dst, in + a->input_offset, MIN2(a->size, 16));
+      }
+   }
+   fd6_emit_const_user(cs, cp->v, QCOM_NATIVE_ARG_BASE, cp->arg_dwords, dw);
+   free(dw);
 }
 
 template <chip CHIP>
@@ -224,11 +412,15 @@ fd6_launch_grid(struct fd_context *ctx, const struct pipe_grid_info *info) in_dt
    if (ctx->gen_dirty)
       fd6_emit_cs_state<CHIP>(ctx, cs, cp);
 
-   if (ctx->gen_dirty & BIT(FD6_GROUP_CONST))
-      fd6_emit_cs_user_consts<CHIP>(ctx, cs, cp->v);
+   if (cp->native) {
+      fd6_emit_native_args<CHIP>(ctx, cs, cp);
+   } else {
+      if (ctx->gen_dirty & BIT(FD6_GROUP_CONST))
+         fd6_emit_cs_user_consts<CHIP>(ctx, cs, cp->v);
 
-   if (cp->v->need_driver_params)
-      fd6_emit_cs_driver_params<CHIP>(ctx, cs, cp->v, info);
+      if (cp->v->need_driver_params)
+         fd6_emit_cs_driver_params<CHIP>(ctx, cs, cp->v, info);
+   }
 
    const unsigned *local_size =
       info->block; // v->shader->nir->info->workgroup_size;
@@ -308,10 +500,19 @@ fd6_launch_grid(struct fd_context *ctx, const struct pipe_grid_info *info) in_dt
    fd_context_all_clean(ctx);
 }
 
+template <chip CHIP>
 static void *
 fd6_compute_state_create(struct pipe_context *pctx,
                          const struct pipe_compute_state *cso)
 {
+   if (cso->ir_type == PIPE_SHADER_IR_NATIVE_QCOM) {
+      const struct pipe_qcom_native_cs *n =
+         (const struct pipe_qcom_native_cs *)cso->prog;
+      if (!n || n->magic != PIPE_QCOM_NATIVE_MAGIC)
+         return NULL;
+      return fd6_native_compute_state_create<CHIP>(pctx, n);
+   }
+
    struct fd6_compute_state *hwcso =
          (struct fd6_compute_state *)calloc(1, sizeof(*hwcso));
    hwcso->hwcso = ir3_shader_compute_state_create(pctx, cso);
@@ -322,7 +523,13 @@ static void
 fd6_compute_state_delete(struct pipe_context *pctx, void *_hwcso)
 {
    struct fd6_compute_state *hwcso = (struct fd6_compute_state *)_hwcso;
-   ir3_shader_state_delete(pctx, hwcso->hwcso);
+   if (hwcso->native) {
+      fd_bo_del(hwcso->v->bo);
+      ralloc_free(hwcso->native_shader);
+      free(hwcso->args);
+   } else {
+      ir3_shader_state_delete(pctx, hwcso->hwcso);
+   }
    if (hwcso->stateobj)
       fd_ringbuffer_del(hwcso->stateobj);
    free(hwcso);
@@ -334,8 +541,9 @@ static void
 fd6_get_compute_state_info(struct pipe_context *pctx, void *cso, struct pipe_compute_state_object_info *cinfo)
 {
    struct fd6_compute_state *cs = (struct fd6_compute_state *)cso;
-   struct ir3_shader_state *hwcso = (struct ir3_shader_state *)cs->hwcso;
-   struct ir3_shader_variant *v = ir3_shader_variant(ir3_get_shader(hwcso), null_key, false, &pctx->debug);
+   struct ir3_shader_variant *v = cs->native ? cs->v :
+      ir3_shader_variant(ir3_get_shader((struct ir3_shader_state *)cs->hwcso),
+                         null_key, false, &pctx->debug);
    const struct fd_dev_info *info = fd_context(pctx)->screen->info;
    uint32_t threadsize_base = info->threadsize_base;
 
@@ -365,7 +573,7 @@ fd6_compute_init(struct pipe_context *pctx)
    struct fd_context *ctx = fd_context(pctx);
 
    ctx->launch_grid = fd6_launch_grid<CHIP>;
-   pctx->create_compute_state = fd6_compute_state_create;
+   pctx->create_compute_state = fd6_compute_state_create<CHIP>;
    pctx->delete_compute_state = fd6_compute_state_delete;
    pctx->get_compute_state_info = fd6_get_compute_state_info;
 }
