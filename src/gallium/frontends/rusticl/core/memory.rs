@@ -640,6 +640,9 @@ pub struct Buffer {
     base: MemBase,
     address: Option<HashMap<&'static Device, NonZeroU64>>,
     maps: Mutex<TrackedPointers<usize, Mapping<BufferMapping>>>,
+    /// Host copy kept for the buffer's lifetime, so every map of a range returns the same pointer
+    /// (the vendor driver does; libalCFR unmaps with pointers from earlier maps).
+    shadow: OnceLock<usize>,
 }
 
 pub struct Image {
@@ -907,6 +910,7 @@ impl MemBase {
             },
             address: addresses,
             maps: Mutex::new(TrackedPointers::new()),
+            shadow: OnceLock::new(),
         });
 
         if buffer.address.is_some() {
@@ -958,6 +962,7 @@ impl MemBase {
             },
             address: None,
             maps: Mutex::new(TrackedPointers::new()),
+            shadow: OnceLock::new(),
         }))
     }
 
@@ -989,6 +994,7 @@ impl MemBase {
             },
             address: address,
             maps: Mutex::new(TrackedPointers::new()),
+            shadow: OnceLock::new(),
         })
     }
 
@@ -1178,6 +1184,7 @@ impl MemBase {
                 base: base,
                 address: None,
                 maps: Mutex::new(TrackedPointers::new()),
+                shadow: OnceLock::new(),
             })
             .into_cl()
         } else {
@@ -1259,8 +1266,8 @@ impl MemBase {
         writes: bool,
         maps: &Mutex<TrackedPointers<usize, Mapping<T>>>,
         inner: T,
+        host_ptr: *mut c_void,
     ) -> CLResult<MutMemoryPtr> {
-        let host_ptr = self.host_ptr();
         let ptr = unsafe {
             let ptr = if !host_ptr.is_null() {
                 host_ptr.byte_add(offset)
@@ -1520,7 +1527,27 @@ impl Buffer {
             writes,
             &self.maps,
             BufferMapping { offset: offset },
+            self.map_base()?,
         )
+    }
+
+    fn shadow_layout(&self) -> Layout {
+        unsafe { Layout::from_size_align_unchecked(self.size, size_of::<[cl_ulong; 16]>()) }
+    }
+
+    fn map_base(&self) -> CLResult<*mut c_void> {
+        let host_ptr = self.host_ptr();
+        if !host_ptr.is_null() {
+            return Ok(host_ptr);
+        }
+        // shortcut: a failed allocation is cached as 0 and fails every later map of this buffer.
+        let shadow = *self
+            .shadow
+            .get_or_init(|| unsafe { alloc::alloc(self.shadow_layout()) } as usize);
+        if shadow == 0 {
+            return Err(CL_OUT_OF_HOST_MEMORY);
+        }
+        Ok(shadow as *mut c_void)
     }
 
     pub fn offset(&self) -> usize {
@@ -1732,6 +1759,11 @@ impl Drop for Buffer {
     fn drop(&mut self) {
         if self.address.is_some() {
             self.context.remove_bda(self);
+        }
+        if let Some(&shadow) = self.shadow.get() {
+            if shadow != 0 {
+                unsafe { alloc::dealloc(shadow as *mut u8, self.shadow_layout()) };
+            }
         }
     }
 }
@@ -2029,6 +2061,7 @@ impl Image {
                 origin: origin,
                 region: region,
             },
+            self.host_ptr(),
         )
     }
 
