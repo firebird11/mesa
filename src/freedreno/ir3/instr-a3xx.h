@@ -268,6 +268,8 @@ typedef enum {
 
    /* Qualcomm accelerated box filter (hw cat5 opcode 30, see ir3-cat5.xml) */
    OPC_QBOX            = _OPC(5, 39),
+   /* Qualcomm accelerated convolution (hw cat5 opcode 30, bits 17..20 = 0000) */
+   OPC_QCONV           = _OPC(5, 40),
 
    /* category 6: */
    OPC_LDG             = _OPC(6, 0),        /* load-global */

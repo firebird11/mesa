@@ -3805,12 +3805,57 @@ emit_tex_box_filter_a6xx(struct ir3_context *ctx, nir_tex_instr *tex)
    ir3_put_def(ctx, &tex->def);
 }
 
+/* a6xx weighted sample (convolution) as the Qualcomm compiler emits it:
+ * the source image in TEX/SAMP, the weight image's texture slot (passed by
+ * the frontend as an immediate backend1 source) in WTEX, (u, v) in SRC1.
+ */
+static void
+emit_tex_sample_weighted_a6xx(struct ir3_context *ctx, nir_tex_instr *tex)
+{
+   struct ir3_builder *b = &ctx->build;
+   struct ir3_instruction *const *coord = NULL;
+   int wtex = -1;
+
+   for (unsigned i = 0; i < tex->num_srcs; i++) {
+      if (tex->src[i].src_type == nir_tex_src_coord)
+         coord = ir3_get_src(ctx, &tex->src[i].src);
+      else if (tex->src[i].src_type == nir_tex_src_backend1 &&
+               nir_src_is_const(tex->src[i].src))
+         wtex = nir_src_as_uint(tex->src[i].src);
+   }
+   compile_assert(ctx, coord && wtex >= 0 && wtex < 128);
+   compile_assert(ctx, nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) < 0 &&
+                       nir_tex_instr_src_index(tex, nir_tex_src_sampler_offset) < 0 &&
+                       nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0 &&
+                       nir_tex_instr_src_index(tex, nir_tex_src_sampler_handle) < 0);
+   ctx->max_texture_index =
+      MAX3(ctx->max_texture_index, tex->texture_index, (unsigned)wtex);
+
+   struct ir3_instruction *src[2] = { coord[0], coord[1] };
+   struct ir3_instruction *src0 = ir3_create_collect(b, src, 2);
+
+   struct ir3_instruction *sam =
+      ir3_SAM(b, OPC_QCONV, get_tex_dest_type(tex), MASK(4), 0, NULL, src0, NULL);
+   sam->cat5.tex = tex->texture_index;
+   sam->cat5.samp = tex->sampler_index;
+   sam->cat5.tex2 = wtex;
+
+   struct ir3_instruction **dst = ir3_get_def(ctx, &tex->def, 4);
+   ir3_split_dest(b, dst, sam, 0, 4);
+   ir3_put_def(ctx, &tex->def);
+}
+
 static void
 emit_tex(struct ir3_context *ctx, nir_tex_instr *tex)
 {
    if (tex->op == nir_texop_box_filter_qcom &&
        !ctx->compiler->info->props.has_image_processing) {
       emit_tex_box_filter_a6xx(ctx, tex);
+      return;
+   }
+   if (tex->op == nir_texop_sample_weighted_qcom &&
+       !ctx->compiler->info->props.has_image_processing) {
+      emit_tex_sample_weighted_a6xx(ctx, tex);
       return;
    }
 

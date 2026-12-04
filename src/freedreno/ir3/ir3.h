@@ -474,6 +474,7 @@ struct ir3_instruction {
       } cat3;
       struct {
          unsigned samp, tex;
+         unsigned tex2; /* OPC_QCONV: weight image texture slot */
          unsigned tex_base : 3;
          unsigned cluster_size : 4;
          type_t type;

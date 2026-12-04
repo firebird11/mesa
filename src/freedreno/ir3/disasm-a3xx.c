@@ -340,6 +340,7 @@ static const struct opc_info {
    OPC(5, OPC_DSXPP_MACRO,  dsxpp.macro),
    OPC(5, OPC_DSYPP_MACRO,  dsypp.macro),
    OPC(5, OPC_QBOX,         qbox),
+   OPC(5, OPC_QCONV,        qconv),
 
 
    /* category 6: */
