@@ -429,7 +429,14 @@ impl CompileOptions {
         let mut args = self.clang_args.clone();
         args.push(c"-D__OPENCL_VERSION__=".concat(dev.cl_version.clc_str()));
 
-        let clc_ver = self.parsed.clc_target.unwrap_or(dev.clc_version);
+        // Android apps are written against the Qualcomm Adreno driver, whose default OpenCL C
+        // is 2.0 (unqualified pointers are generic); camera kernels rely on that.
+        let default_clc = if cfg!(target_os = "android") {
+            CLVersion::Cl2_0
+        } else {
+            dev.clc_version
+        };
+        let clc_ver = self.parsed.clc_target.unwrap_or(default_clc);
         match clc_ver {
             CLVersion::Cl3_1 => {
                 // CL3.1 doesn't add anything that's not already supported in clang, so just replace
