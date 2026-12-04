@@ -913,6 +913,51 @@ impl MemBase {
         Ok(buffer)
     }
 
+    /// A buffer backed by an imported dma-buf (cl_qcom_ext_host_ptr / ION).
+    pub fn new_buffer_from_dmabuf(
+        context: Arc<Context>,
+        flags: cl_mem_flags,
+        size: usize,
+        fd: i32,
+    ) -> CLResult<Arc<Buffer>> {
+        let adj_size: u32 = size.try_into_with_err(CL_INVALID_BUFFER_SIZE)?;
+        let mut res = HashMap::new();
+        for &dev in &context.devs {
+            let resource = dev
+                .screen()
+                .resource_import_dmabuf(
+                    fd as u32,
+                    0x00ff_ffff_ffff_ffff, // DRM_FORMAT_MOD_INVALID
+                    pipe_texture_target::PIPE_BUFFER,
+                    pipe_format::PIPE_FORMAT_NONE,
+                    adj_size,
+                    adj_size,
+                    1,
+                    1,
+                    1,
+                    false,
+                )
+                .ok_or(CL_INVALID_HOST_PTR)?;
+            res.insert(dev, resource);
+        }
+
+        Ok(Arc::new(Buffer {
+            base: Self {
+                base: CLObjectBase::new(RusticlTypes::Buffer),
+                context: context,
+                mem_type: CL_MEM_OBJECT_BUFFER,
+                flags: flags,
+                size: size,
+                props: Properties::default(),
+                gl_obj: None,
+                cbs: Mutex::new(Vec::new()),
+                alloc: Allocation::new(res, 0, ptr::null_mut()),
+            },
+            address: None,
+            maps: Mutex::new(TrackedPointers::new()),
+        }))
+    }
+
     pub fn new_sub_buffer(
         parent: Arc<Buffer>,
         flags: cl_mem_flags,

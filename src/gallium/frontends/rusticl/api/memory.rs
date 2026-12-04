@@ -52,7 +52,8 @@ fn validate_mem_flags(flags: cl_mem_flags, validation: MemFlagValidationType) ->
             | CL_MEM_READ_ONLY
             | CL_MEM_KERNEL_READ_AND_WRITE
             | CL_MEM_IMMUTABLE_EXT
-            | CL_MEM_ALLOW_UNRESTRICTED_SIZE_INTEL,
+            | CL_MEM_ALLOW_UNRESTRICTED_SIZE_INTEL
+            | CL_MEM_EXT_HOST_PTR_QCOM,
     );
 
     if Platform::features().intel {
@@ -366,6 +367,10 @@ fn create_buffer_with_properties(
         return Err(CL_INVALID_BUFFER_SIZE);
     }
 
+    if bit_check(flags, CL_MEM_EXT_HOST_PTR_QCOM) {
+        return create_buffer_ext_host_ptr(c, flags, size, host_ptr);
+    }
+
     // ... or if size is greater than CL_DEVICE_MAX_MEM_ALLOC_SIZE for all devices in context,
     if checked_compare(size, Ordering::Greater, c.max_mem_alloc()) {
         return Err(CL_INVALID_BUFFER_SIZE);
@@ -407,6 +412,36 @@ fn create_buffer_with_properties(
     }
 
     Ok(MemBase::new_buffer(c, flags, size, host_ptr, props)?.into_cl())
+}
+
+/// cl_qcom_ext_host_ptr buffers (as used by Android camera libraries): host_ptr points at a
+/// cl_mem_ext_host_ptr whose allocation_type selects the memory to import.
+fn create_buffer_ext_host_ptr(
+    c: Arc<Context>,
+    flags: cl_mem_flags,
+    size: usize,
+    host_ptr: *mut ::std::os::raw::c_void,
+) -> CLResult<cl_mem> {
+    if host_ptr.is_null() {
+        return Err(CL_INVALID_HOST_PTR);
+    }
+    // SAFETY: the extension requires host_ptr to point to a cl_mem_ext_host_ptr.
+    let ext = unsafe { &*host_ptr.cast::<cl_mem_ext_host_ptr>() };
+    let fd = match ext.allocation_type {
+        CL_MEM_ION_HOST_PTR_QCOM => {
+            // SAFETY: allocation_type says host_ptr is a cl_mem_ion_host_ptr.
+            unsafe { (*host_ptr.cast::<cl_mem_ion_host_ptr>()).ion_filedesc }
+        }
+        _ => return Err(CL_INVALID_VALUE),
+    };
+    if fd < 0 {
+        return Err(CL_INVALID_HOST_PTR);
+    }
+
+    // The memory is the imported dma-buf itself; there is no separate host copy.
+    let flags = flags
+        & !cl_mem_flags::from(CL_MEM_EXT_HOST_PTR_QCOM | CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR);
+    Ok(MemBase::new_buffer_from_dmabuf(c, flags, size, fd)?.into_cl())
 }
 
 #[cl_entrypoint(clCreateBuffer)]
