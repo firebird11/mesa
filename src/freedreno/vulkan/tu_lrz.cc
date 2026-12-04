@@ -294,8 +294,13 @@ tu_lrz_init_state(struct tu_cmd_buffer *cmd,
    /* Be optimistic and unconditionally enable fast-clear in
     * secondary cmdbufs and when reusing previous LRZ state.
     */
+   /* A640/A680 (a6xx_gen2) have LRZ fast clear enabled for freedreno, but
+    * no GPU direction tracking: turnip keeps fast clear to the chips that
+    * have it, as before.
+    */
    cmd->state.lrz.fast_clear =
-      view->image->lrz_layout.lrz_fc_size > 0 && !TU_DEBUG(NOLRZFC);
+      view->image->lrz_layout.lrz_fc_size > 0 && !TU_DEBUG(NOLRZFC) &&
+      cmd->device->physical_device->info->props.has_lrz_dir_tracking;
 
    cmd->state.lrz.gpu_dir_tracking = has_gpu_tracking;
    cmd->state.lrz.reuse_previous_state = !clears_depth;
@@ -356,7 +361,8 @@ tu_lrz_init_secondary(struct tu_cmd_buffer *cmd,
     * the normal case and enable fast clear even if the depth image doesn't
     * support it.
     */
-   cmd->state.lrz.fast_clear = true;
+   cmd->state.lrz.fast_clear =
+      cmd->device->physical_device->info->props.has_lrz_dir_tracking;
 
    /* These are not used inside secondaries */
    cmd->state.lrz.image_view = NULL;
