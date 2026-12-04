@@ -748,7 +748,12 @@ invalidate_resource(struct fd_resource *rsc, unsigned usage) assert_dt
    unsigned op = translate_usage(usage);
 
    if (needs_flush || resource_busy(rsc, op)) {
-      realloc_bo(rsc, fd_bo_size(rsc->bo));
+      /* realloc_bo() pads buffers again, so start from the unpadded size:
+       * fd_bo_size() already holds the padding plus the BO cache rounding,
+       * and reusing it grew a streaming buffer on every orphan.
+       */
+      realloc_bo(rsc, rsc->b.b.target == PIPE_BUFFER ? rsc->layout.size
+                                                     : fd_bo_size(rsc->bo));
       rebind_resource(rsc);
    } else {
       util_range_set_empty(&rsc->valid_buffer_range);
