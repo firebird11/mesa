@@ -223,6 +223,9 @@ static int
 pipe_loader_drm_probe_internal(struct pipe_loader_device **devs, int ndev, bool zink)
 {
    int i, j, fd;
+#ifdef HAVE_FREEDRENO_KGSL
+   bool has_kgsl = access("/dev/kgsl-3d0", F_OK) == 0;
+#endif
 
    for (i = DRM_RENDER_NODE_MIN_MINOR, j = 0;
         i <= DRM_RENDER_NODE_MAX_MINOR; i++) {
@@ -237,6 +240,15 @@ pipe_loader_drm_probe_internal(struct pipe_loader_device **devs, int ndev, bool 
          continue;
       }
 
+#ifdef HAVE_FREEDRENO_KGSL
+      /* With the GPU on KGSL, an "msm" render node is the display (MDSS)
+       * driver: it has no GPU, so don't offer it. */
+      if (!zink && has_kgsl && strcmp(dev->driver_name, "msm") == 0) {
+         dev->ops->release(&dev);
+         continue;
+      }
+#endif
+
       if (j < ndev) {
          devs[j] = dev;
       } else {
@@ -245,6 +257,27 @@ pipe_loader_drm_probe_internal(struct pipe_loader_device **devs, int ndev, bool 
       }
       j++;
    }
+
+#ifdef HAVE_FREEDRENO_KGSL
+   /* KGSL is not a DRM device, so the render-node scan never finds it;
+    * frontends that probe (rusticl) need it offered explicitly. */
+   if (has_kgsl && !zink) {
+      struct pipe_loader_device *dev;
+
+      fd = loader_open_device("/dev/kgsl-3d0");
+      if (fd >= 0) {
+         if (pipe_loader_drm_probe_fd_nodup(&dev, fd, zink)) {
+            if (j < ndev)
+               devs[j] = dev;
+            else
+               dev->ops->release(&dev);
+            j++;
+         } else {
+            close(fd);
+         }
+      }
+   }
+#endif
 
    return j;
 }
