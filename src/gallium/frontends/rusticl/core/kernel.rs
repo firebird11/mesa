@@ -145,6 +145,8 @@ enum CompiledKernelArgType {
     WorkDim,
     WorkGroupOffsets,
     NumWorkgroups,
+    /// __constant buffer arg (API index) read through UBO `offset` (Optimized variant only).
+    ConstUbo(usize),
 }
 
 #[derive(Hash, PartialEq, Eq, Clone)]
@@ -296,6 +298,10 @@ impl CompiledKernelArg {
                         blob_write_uint8(blob, 10);
                         blob_write_uint32(blob, idx as u32)
                     }
+                    CompiledKernelArgType::ConstUbo(idx) => {
+                        blob_write_uint8(blob, 11);
+                        blob_write_uint32(blob, idx as u32)
+                    }
                 };
             }
         }
@@ -326,6 +332,7 @@ impl CompiledKernelArg {
                     7 => CompiledKernelArgType::WorkGroupOffsets,
                     8 => CompiledKernelArgType::NumWorkgroups,
                     9 => CompiledKernelArgType::GlobalWorkSize,
+                    11 => CompiledKernelArgType::ConstUbo(blob_read_uint32(blob) as usize),
                     10 => {
                         let idx = blob_read_uint32(blob) as usize;
                         CompiledKernelArgType::APIArg(idx)
@@ -882,6 +889,54 @@ fn compile_nir_prepare_for_variants(
     nir.gather_info();
 }
 
+/// Bytes of a __constant buffer arg the Optimized variant reads as a pushable UBO range; launch only
+/// picks that variant when every such arg's range fits (Geekbench declares max_constant_size(512)).
+const CONST_UBO_WINDOW: u32 = 512;
+
+/// Reads through live __constant buffer args become UBO loads (see rusticl_lower_constant_args);
+/// launch binds the buffers and only picks this variant when every such arg is a plain buffer.
+fn lower_constant_args(nir: &mut NirShader, compiled_args: &mut Vec<CompiledKernelArg>, args: &[KernelArg]) {
+    let mut locs = Vec::new();
+    let mut api_idx = Vec::new();
+    for var in nir.variables_with_mode(nir_variable_mode::nir_var_uniform) {
+        if let Some(CompiledKernelArg {
+            kind: CompiledKernelArgType::APIArg(idx),
+            ..
+        }) = compiled_args.get(var.data.location as usize)
+        {
+            if args[*idx].kind == KernelArgType::MemConstant && locs.len() < 8 {
+                locs.push(var.data.driver_location);
+                api_idx.push(*idx);
+            }
+        }
+    }
+    if locs.is_empty() {
+        return;
+    }
+
+    // SAFETY: plain read of the shader info.
+    let first_ubo = unsafe { (*nir.get_nir()).info.num_ubos } as u32;
+    // SAFETY: locs outlives the call.
+    let used = unsafe {
+        rusticl_lower_constant_args(
+            nir.get_nir(),
+            locs.as_ptr(),
+            locs.len() as u32,
+            first_ubo,
+            CONST_UBO_WINDOW,
+        )
+    };
+    for (i, idx) in api_idx.into_iter().enumerate() {
+        if used & (1 << i) != 0 {
+            compiled_args.push(CompiledKernelArg {
+                kind: CompiledKernelArgType::ConstUbo(idx),
+                offset: first_ubo as usize + i,
+                dead: false,
+            });
+        }
+    }
+}
+
 fn compile_nir_variant(
     res: &mut CompilationResult,
     dev: &Device,
@@ -1138,6 +1193,10 @@ fn compile_nir_variant(
 
     opt_nir(nir, dev, true);
 
+    if variant == NirKernelVariant::Optimized && nir_options.lower_uniforms_to_ubo {
+        lower_constant_args(nir, compiled_args, args);
+    }
+
     /* before passing it into drivers, assign locations as drivers might remove nir_variables or
      * other things we depend on
      */
@@ -1203,7 +1262,10 @@ fn compile_nir_remaining(
         .nir
         .reads_sysval(gl_system_value::SYSTEM_VALUE_GLOBAL_INVOCATION_ID);
 
-    let mut optimized = (!Platform::dbg().no_variants && (has_offsets || has_wgs_hint))
+    let has_const_args = args.iter().any(|a| a.kind == KernelArgType::MemConstant && !a.dead);
+
+    let mut optimized = (!Platform::dbg().no_variants
+        && (has_offsets || has_wgs_hint || has_const_args))
         .then(|| default_build.clone());
 
     compile_nir_variant(
@@ -1896,6 +1958,18 @@ impl Kernel {
                 && grid[1] <= hw_max_grid[1]
                 && grid[2] <= hw_max_grid[2]
                 && (work_group_size_hint == [0; 3] || block == work_group_size_hint)
+                && nir_kernel_builds[NirKernelVariant::Optimized]
+                    .compiled_args
+                    .iter()
+                    .all(|a| match a.kind {
+                        CompiledKernelArgType::ConstUbo(idx) => match &arg_values[idx] {
+                            Some(KernelArgValue::Buffer { buffer, offset }) => buffer_arcs
+                                .get(&(buffer.as_ptr() as usize))
+                                .is_some_and(|b| b.size - offset <= CONST_UBO_WINDOW as usize),
+                            _ => false,
+                        },
+                        _ => true,
+                    })
             {
                 NirKernelVariant::Optimized
             } else {
@@ -1927,6 +2001,8 @@ impl Kernel {
                 null_ptr_v3 = [0u8; 12].as_slice();
             };
 
+            let mut const_ubos = Vec::new();
+            let mut const_scratch = Vec::new();
             let mut printf_buf = None;
             if nir_kernel_build.printf_info.is_some() {
                 let buf = ctx
@@ -1951,7 +2027,7 @@ impl Kernel {
                 let is_opaque = if let CompiledKernelArgType::APIArg(idx) = arg.kind {
                     args[idx].kind.is_opaque()
                 } else {
-                    false
+                    matches!(arg.kind, CompiledKernelArgType::ConstUbo(_))
                 };
 
                 if !is_opaque {
@@ -2059,6 +2135,30 @@ impl Kernel {
                                     exec_builder.add_values(null_ptr);
                                 }
                             }
+                        }
+                    }
+                    CompiledKernelArgType::ConstUbo(idx) => {
+                        // the variant check made sure this is a buffer fitting the window
+                        if let Some(KernelArgValue::Buffer { buffer, offset }) = &arg_values[idx] {
+                            let buffer = &buffer_arcs[&(buffer.as_ptr() as usize)];
+                            let res = buffer.get_res_for_access(ctx, RWFlags::RD)?;
+                            let off = buffer.offset() + offset;
+                            let win = CONST_UBO_WINDOW;
+                            // the driver uploads the whole window: bind in place only if all of
+                            // it is inside the resource, else copy the range to a scratch buffer
+                            if off % 64 == 0 && off + win as usize <= res.width() as usize {
+                                ctx.bind_constant_buffer_range(arg.offset as u32, res, off as u32, win);
+                            } else {
+                                let tmp = ctx
+                                    .dev
+                                    .screen
+                                    .resource_create_buffer(win, ResourceType::Normal, PIPE_BIND_CONSTANT_BUFFER, 0)
+                                    .ok_or(CL_OUT_OF_RESOURCES)?;
+                                ctx.resource_copy_buffer(res, off as i32, &tmp, 0, (buffer.size - offset) as i32);
+                                ctx.bind_constant_buffer_range(arg.offset as u32, &tmp, 0, win);
+                                const_scratch.push(tmp);
+                            }
+                            const_ubos.push(arg.offset as u32);
                         }
                     }
                     CompiledKernelArgType::ConstantBuffer => {
@@ -2197,6 +2297,10 @@ impl Kernel {
             }
             }
 
+            for idx in const_ubos {
+                ctx.set_constant_buffer(idx, &[]);
+            }
+            drop(const_scratch);
             ctx.memory_barrier(write_barriers);
             ctx.clear_global_binding(globals.len() as u32);
 

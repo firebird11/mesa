@@ -452,6 +452,29 @@ impl PipeContext {
         }
     }
 
+    pub fn bind_constant_buffer_range(
+        &self,
+        idx: u32,
+        res: &PipeResourceOwned,
+        offset: u32,
+        size: u32,
+    ) {
+        let cb = pipe_constant_buffer {
+            buffer: res.pipe(),
+            buffer_offset: offset,
+            buffer_size: size,
+            user_buffer: ptr::null(),
+        };
+        unsafe {
+            self.pipe.as_ref().set_constant_buffer.unwrap()(
+                self.pipe.as_ptr(),
+                mesa_shader_stage::MESA_SHADER_COMPUTE,
+                idx,
+                &cb,
+            )
+        }
+    }
+
     pub fn set_constant_buffer(&self, idx: u32, data: &[u8]) {
         let cb = pipe_constant_buffer {
             buffer: ptr::null_mut(),

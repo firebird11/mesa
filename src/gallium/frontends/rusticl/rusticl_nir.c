@@ -294,3 +294,120 @@ rusticl_lower_qcom_image_ops(nir_shader *nir)
 {
    return nir_shader_instructions_pass(nir, lower_qcom_image_op, nir_metadata_none, NULL);
 }
+
+/* Returns the def a 64-bit address was packed from, looking through
+ * pack(unpack(x)) round trips left by the 32bit_offset address format. */
+static nir_def *
+rusticl_strip_addr_pack(nir_def *def)
+{
+   if (!nir_def_is_alu(def))
+      return def;
+   nir_alu_instr *alu = nir_def_as_alu(def);
+   if (alu->op == nir_op_pack_64_2x32_split) {
+      nir_def *x = alu->src[0].src.ssa, *y = alu->src[1].src.ssa;
+      if (nir_def_is_alu(x) && nir_def_is_alu(y) &&
+          nir_def_as_alu(x)->op == nir_op_unpack_64_2x32_split_x &&
+          nir_def_as_alu(y)->op == nir_op_unpack_64_2x32_split_y &&
+          nir_def_as_alu(x)->src[0].src.ssa == nir_def_as_alu(y)->src[0].src.ssa)
+         return nir_def_as_alu(x)->src[0].src.ssa;
+   } else if (alu->op == nir_op_pack_64_2x32) {
+      nir_def *v = alu->src[0].src.ssa;
+      if (nir_def_is_alu(v) && nir_def_as_alu(v)->op == nir_op_unpack_64_2x32 &&
+          alu->src[0].swizzle[0] == 0 && alu->src[0].swizzle[1] == 1)
+         return nir_def_as_alu(v)->src[0].src.ssa;
+   }
+   return def;
+}
+
+/* Index into locs of the kernel-input pointer def loads from, or -1. */
+static int
+rusticl_const_arg_index(nir_def *base, const uint32_t *locs, unsigned count)
+{
+   base = rusticl_strip_addr_pack(base);
+   if (base->bit_size != 64 || base->num_components != 1 ||
+       !nir_def_is_intrinsic(base))
+      return -1;
+   nir_intrinsic_instr *ld = nir_def_as_intrinsic(base);
+   if (ld->intrinsic != nir_intrinsic_load_ubo ||
+       !nir_src_is_const(ld->src[0]) || nir_src_as_uint(ld->src[0]) != 0 ||
+       !nir_src_is_const(ld->src[1]))
+      return -1;
+   uint64_t off = nir_src_as_uint(ld->src[1]);
+   for (unsigned i = 0; i < count; i++)
+      if (locs[i] == off)
+         return i;
+   return -1;
+}
+
+/* Rewrites 32-bit loads through __constant pointer kernel args (kernel-input
+ * offsets in locs) into load_ubo from UBO first_ubo + i with range [0, window),
+ * so the driver can push the data into its constant file (ir3: c<a0.x + n>) or
+ * at least use its constant cache, instead of a per-thread global load. The
+ * caller must bind a UBO holding the whole arg range readable for `window`
+ * bytes, i.e. only use this when the arg range fits the window. Other uses of
+ * the pointer keep working since the address stays in the kernel input.
+ * Returns the mask of locs that got loads rewritten. */
+uint32_t
+rusticl_lower_constant_args(nir_shader *nir, const uint32_t *locs,
+                            unsigned count, unsigned first_ubo, unsigned window)
+{
+   uint32_t used = 0;
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_create(impl);
+   struct util_dynarray loads;
+   util_dynarray_init(&loads, NULL);
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         bool has_off = intr->intrinsic == nir_intrinsic_load_global_offset ||
+                        intr->intrinsic == nir_intrinsic_load_global_constant_offset;
+         if (!has_off && intr->intrinsic != nir_intrinsic_load_global &&
+             intr->intrinsic != nir_intrinsic_load_global_constant)
+            continue;
+         if (intr->def.bit_size != 32 || nir_intrinsic_align(intr) < 4)
+            continue;
+         if (rusticl_const_arg_index(intr->src[0].ssa, locs, count) >= 0)
+            util_dynarray_append(&loads, intr);
+      }
+   }
+
+   util_dynarray_foreach (&loads, nir_intrinsic_instr *, pintr) {
+      nir_intrinsic_instr *intr = *pintr;
+      int idx = rusticl_const_arg_index(intr->src[0].ssa, locs, count);
+      bool has_off = intr->intrinsic == nir_intrinsic_load_global_offset ||
+                     intr->intrinsic == nir_intrinsic_load_global_constant_offset;
+
+      b.cursor = nir_before_instr(&intr->instr);
+      nir_def *offset;
+      if (has_off) {
+         offset = intr->src[1].ssa;
+         if (nir_intrinsic_has_offset_shift(intr) && nir_intrinsic_offset_shift(intr))
+            offset = nir_ishl_imm(&b, offset, nir_intrinsic_offset_shift(intr));
+         if (nir_intrinsic_has_base(intr) && nir_intrinsic_base(intr))
+            offset = nir_iadd_imm(&b, offset, nir_intrinsic_base(intr));
+      } else {
+         offset = nir_imm_int(&b, 0);
+      }
+
+      nir_def *res = nir_load_ubo(&b, intr->def.num_components, 32,
+                                  nir_imm_int(&b, first_ubo + idx), offset,
+                                  .access = ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER,
+                                  .align_mul = nir_intrinsic_align_mul(intr),
+                                  .align_offset = nir_intrinsic_align_offset(intr),
+                                  .range_base = 0, .range = window);
+      nir_def_replace(&intr->def, res);
+      used |= 1u << idx;
+   }
+   util_dynarray_fini(&loads);
+
+   if (used) {
+      nir->info.num_ubos = MAX2(nir->info.num_ubos, first_ubo + count);
+      nir_progress(true, impl, nir_metadata_control_flow);
+   } else {
+      nir_no_progress(impl);
+   }
+   return used;
+}
