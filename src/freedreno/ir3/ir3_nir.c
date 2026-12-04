@@ -549,11 +549,6 @@ ir3_nir_lower_image_processing_instr(struct nir_builder *b, nir_instr *instr,
    const struct ir3_compiler *compiler = (const struct ir3_compiler *)_data;
    b->cursor = nir_before_instr(&tex->instr);
 
-   /* a6xx's box filter (OPC_QBOX) takes the plain float box size */
-   if (tex->op == nir_texop_box_filter_qcom &&
-       !compiler->info->props.has_image_processing)
-      return false;
-
    if (tex->op == nir_texop_box_filter_qcom) {
       /* The hardware's box filter arg is preprocessed, but still a vec2.  We do
        * the preprocessing in NIR so it's more legible, and can be constant
@@ -567,7 +562,12 @@ ir3_nir_lower_image_processing_instr(struct nir_builder *b, nir_instr *instr,
          nir_fmul(b, nir_channel(b, box_size, 0), nir_channel(b, box_size, 1));
       box_size =
          nir_f2u32(b, nir_fround_even(b, nir_fmul_imm(b, box_size, 64.0)));
-      nir_def *inv_area = nir_u2u32(b, nir_f2f16(b, nir_frcp(b, area)));
+      /* a6xx (OPC_QBOX): the vendor driver encodes the same way but converts
+       * 1/area to half with round-toward-zero (captured: 2.5x2.5 -> 0x311e).
+       */
+      nir_def *inv_area = compiler->info->props.has_image_processing
+         ? nir_u2u32(b, nir_f2f16(b, nir_frcp(b, area)))
+         : nir_u2u32(b, nir_f2f16_rtz(b, nir_frcp(b, area)));
 
       nir_src_rewrite(&tex->src[box_size_src].src, nir_vec2(b, pack_16_16(b, box_size), inv_area));
 

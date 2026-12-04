@@ -782,9 +782,9 @@ fn compile_nir_to_args(
 
     nir_pass!(nir, rusticl_insert_libclc_config);
 
-    // Qualcomm accelerated image built-ins, before their helpers get inlined. Without it the
-    // helpers' software bodies run.
-    if Platform::dbg().qcom_hw_box {
+    // Qualcomm accelerated image built-ins on the texture unit, before their helpers get
+    // inlined (otherwise the helpers' software bodies run).
+    if !Platform::dbg().qcom_sw_image_ops {
         nir_pass!(nir, rusticl_lower_qcom_image_ops);
     }
     nir.inline(lib_clc);

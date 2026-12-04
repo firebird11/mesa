@@ -71,8 +71,8 @@ pub struct PlatformDebug {
     pub no_variants: bool,
     pub perf: PerfDebugLevel,
     pub program: bool,
-    /// emit the a6xx texture-unit box filter (encoding not yet validated against QCOM)
-    pub qcom_hw_box: bool,
+    /// run Qualcomm accelerated image built-ins in software instead of the texture unit
+    pub qcom_sw_image_ops: bool,
     pub reuse_context: bool,
     pub sync_every_event: bool,
     pub validate_spirv: bool,
@@ -109,7 +109,7 @@ static mut PLATFORM_DBG: PlatformDebug = PlatformDebug {
     no_variants: false,
     perf: PerfDebugLevel::None,
     program: false,
-    qcom_hw_box: false,
+    qcom_sw_image_ops: false,
     reuse_context: true,
     sync_every_event: false,
     validate_spirv: false,
@@ -134,7 +134,7 @@ fn load_env() {
                 "perf" => debug.perf = PerfDebugLevel::Once,
                 "perfspam" => debug.perf = PerfDebugLevel::Spam,
                 "program" => debug.program = true,
-                "qcom_hw_box" => debug.qcom_hw_box = true,
+                "qcom_sw_image_ops" => debug.qcom_sw_image_ops = true,
                 "sync" => debug.sync_every_event = true,
                 "validate" => debug.validate_spirv = true,
                 "" => (),
