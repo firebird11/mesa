@@ -266,6 +266,9 @@ typedef enum {
    OPC_DSXPP_MACRO     = _OPC(5, 37),
    OPC_DSYPP_MACRO     = _OPC(5, 38),
 
+   /* Qualcomm accelerated box filter (hw cat5 opcode 30, see ir3-cat5.xml) */
+   OPC_QBOX            = _OPC(5, 39),
+
    /* category 6: */
    OPC_LDG             = _OPC(6, 0),        /* load-global */
    OPC_LDL             = _OPC(6, 1),

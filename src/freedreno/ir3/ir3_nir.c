@@ -546,7 +546,13 @@ ir3_nir_lower_image_processing_instr(struct nir_builder *b, nir_instr *instr,
       return false;
 
    nir_tex_instr *tex = nir_instr_as_tex(instr);
+   const struct ir3_compiler *compiler = (const struct ir3_compiler *)_data;
    b->cursor = nir_before_instr(&tex->instr);
+
+   /* a6xx's box filter (OPC_QBOX) takes the plain float box size */
+   if (tex->op == nir_texop_box_filter_qcom &&
+       !compiler->info->props.has_image_processing)
+      return false;
 
    if (tex->op == nir_texop_box_filter_qcom) {
       /* The hardware's box filter arg is preprocessed, but still a vec2.  We do
@@ -592,10 +598,10 @@ ir3_nir_lower_image_processing_instr(struct nir_builder *b, nir_instr *instr,
 }
 
 static bool
-ir3_nir_lower_image_processing(nir_shader *shader)
+ir3_nir_lower_image_processing(nir_shader *shader, const struct ir3_compiler *compiler)
 {
    return nir_shader_instructions_pass(shader, ir3_nir_lower_image_processing_instr,
-                                       nir_metadata_control_flow, NULL);
+                                       nir_metadata_control_flow, (void *)compiler);
 }
 
 static bool
@@ -795,7 +801,7 @@ ir3_finalize_nir(struct ir3_compiler *compiler,
    if (compiler->array_index_add_half && (s->info.stage != MESA_SHADER_KERNEL))
       OPT(s, ir3_nir_lower_array_sampler);
 
-   OPT(s, ir3_nir_lower_image_processing);
+   OPT(s, ir3_nir_lower_image_processing, compiler);
 
    if (compiler->gen >= 6) {
       OPT(s, ir3_nir_lower_shader_clock, compiler);

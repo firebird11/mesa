@@ -339,6 +339,7 @@ static const struct opc_info {
    /* macros are needed here for ir3_print */
    OPC(5, OPC_DSXPP_MACRO,  dsxpp.macro),
    OPC(5, OPC_DSYPP_MACRO,  dsypp.macro),
+   OPC(5, OPC_QBOX,         qbox),
 
 
    /* category 6: */

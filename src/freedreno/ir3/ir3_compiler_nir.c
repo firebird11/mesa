@@ -8,6 +8,7 @@
 
 #include <stdarg.h>
 
+#include "util/u_atomic.h"
 #include "util/u_math.h"
 #include "util/u_memory.h"
 #include "util/u_string.h"
@@ -3760,9 +3761,59 @@ get_tex_samp_tex_src(struct ir3_context *ctx, nir_tex_instr *tex)
    return info;
 }
 
+/* a6xx box filter (cl_qcom_accelerated_image_ops), as the Qualcomm compiler
+ * emits it: one vec4 source (u, v, w, h); the hardware reads the (w, h) box
+ * size from the register whose number is in a1.x. The a1.x value depends on
+ * register allocation, so it gets a unique placeholder here and is patched
+ * in ir3_legalize (ir3_fixup_qbox_a1).
+ */
+static void
+emit_tex_box_filter_a6xx(struct ir3_context *ctx, nir_tex_instr *tex)
+{
+   struct ir3_builder *b = &ctx->build;
+   struct ir3_instruction *const *coord = NULL, *const *box = NULL;
+   static unsigned placeholder;
+
+   for (unsigned i = 0; i < tex->num_srcs; i++) {
+      if (tex->src[i].src_type == nir_tex_src_coord)
+         coord = ir3_get_src(ctx, &tex->src[i].src);
+      else if (tex->src[i].src_type == nir_tex_src_box_size)
+         box = ir3_get_src(ctx, &tex->src[i].src);
+   }
+   compile_assert(ctx, coord && box);
+
+   /* only immediate t#/s# slots: there is no s2en/bindless form */
+   compile_assert(ctx, nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) < 0 &&
+                       nir_tex_instr_src_index(tex, nir_tex_src_sampler_offset) < 0 &&
+                       nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0 &&
+                       nir_tex_instr_src_index(tex, nir_tex_src_sampler_handle) < 0);
+   ctx->max_texture_index = MAX2(ctx->max_texture_index, tex->texture_index);
+
+   struct ir3_instruction *src[4] = { coord[0], coord[1], box[0], box[1] };
+   struct ir3_instruction *src0 = ir3_create_collect(b, src, 4);
+   struct ir3_instruction *addr =
+      ir3_create_addr1(b, 0x4000 | (p_atomic_inc_return(&placeholder) & 0x3fff));
+
+   struct ir3_instruction *sam =
+      ir3_SAM(b, OPC_QBOX, get_tex_dest_type(tex), MASK(4), 0, NULL, src0, NULL);
+   sam->cat5.tex = tex->texture_index;
+   sam->cat5.samp = tex->sampler_index;
+   ir3_instr_set_address(sam, addr);
+
+   struct ir3_instruction **dst = ir3_get_def(ctx, &tex->def, 4);
+   ir3_split_dest(b, dst, sam, 0, 4);
+   ir3_put_def(ctx, &tex->def);
+}
+
 static void
 emit_tex(struct ir3_context *ctx, nir_tex_instr *tex)
 {
+   if (tex->op == nir_texop_box_filter_qcom &&
+       !ctx->compiler->info->props.has_image_processing) {
+      emit_tex_box_filter_a6xx(ctx, tex);
+      return;
+   }
+
    struct ir3_builder *b = &ctx->build;
    struct ir3_instruction **dst, *sam, *src0[12], *src1[5];
    struct ir3_instruction *const *coord, *const *off, *const *ddx, *const *ddy, *const *box_size;

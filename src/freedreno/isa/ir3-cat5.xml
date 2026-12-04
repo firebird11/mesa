@@ -328,6 +328,65 @@ SOFTWARE.
 	<derived name="HAS_TYPE" expr="#true" type="bool"/>
 </bitset>
 
+<bitset name="qbox" extends="#instruction">
+	<doc>
+		a6xx box filter in the texture unit (cl_qcom_accelerated_image_ops,
+		qcom_box_filter_image*), as emitted by the Qualcomm compiler.
+		SRC1 is the (u, v) coordinate; the (w, h) box size is read from the
+		full register whose number (component index, r0.z = 2) is in a1.x.
+		Opcode 30 is shared with convolve (bits 17..20 = 0000), block match
+		SAD (1001) and SSD (1101); a7xx uses img_bindless.* instead.
+		Same layout as #instruction-cat5, but bits 17..20 select the operation.
+	</doc>
+	<display>
+		{SY}{JP}{NAME}{3D}{A} {TYPE}({WRMASK}){DST_HALF}{DST}{SRC1}{SAMP}{TEX}, a1.x
+	</display>
+	<derived name="DST_HALF" expr="#type-half" type="bool" display="h"/>
+	<derived name="NUM_SRC" expr="#one" type="uint"/>
+	<derived name="HAS_SAMP" expr="#true" type="bool"/>
+	<derived name="HAS_TEX" expr="#true" type="bool"/>
+	<derived name="HAS_TYPE" expr="#true" type="bool"/>
+	<field name="FULL" pos="0" type="bool"/>
+	<derived name="HALF" expr="#multisrc-half" type="bool" display="h"/>
+	<field name="SRC1" low="1" high="8" type="#cat5-src1">
+		<param name="NUM_SRC"/>
+		<param name="HALF"/>
+	</field>
+	<pattern low="9" high="16">00000000</pattern>
+	<pattern low="17" high="20">0101</pattern>
+	<field name="SAMP" low="21" high="24" type="#cat5-samp">
+		<param name="HAS_SAMP"/>
+	</field>
+	<field name="TEX" low="25" high="31" type="#cat5-tex">
+		<param name="HAS_TEX"/>
+	</field>
+	<field name="DST" low="32" high="39" type="#reg-gpr"/>
+	<field name="WRMASK" low="40" high="43" type="#wrmask"/>
+	<field name="TYPE" low="44" high="46" type="#cat5-type">
+		<param name="HAS_TYPE"/>
+	</field>
+	<pattern pos="47">0</pattern>
+	<field name="3D" pos="48" type="bool" display=".3d"/>
+	<field name="A" pos="49" type="bool" display=".a"/>
+	<pattern pos="50">0</pattern>
+	<pattern pos="51">0</pattern>
+	<pattern low="52" high="53">00</pattern>
+	<pattern low="54" high="58">11110</pattern>
+	<field name="JP" pos="59" type="bool" display="(jp)"/>
+	<field name="SY" pos="60" type="bool" display="(sy)"/>
+	<pattern low="61" high="63">101</pattern>  <!-- cat5 -->
+	<encode>
+		<map name="FULL">extract_cat5_FULL(src)</map>
+		<map name="TEX">src</map>
+		<map name="SAMP">src</map>
+		<map name="WRMASK">src->dsts[0]->wrmask</map>
+		<map name="TYPE">src</map>
+		<map name="3D">!!(src->flags &amp; IR3_INSTR_3D)</map>
+		<map name="A">!!(src->flags &amp; IR3_INSTR_A)</map>
+		<map name="SRC1">extract_cat5_SRC(src, 0)</map>
+	</encode>
+</bitset>
+
 <bitset name="convm" extends="#instruction-cat5-tex">
 	<pattern low="54" high="58">01001</pattern>
 	<derived name="NUM_SRC" expr="#two" type="uint"/>

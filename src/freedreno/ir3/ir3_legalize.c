@@ -2473,10 +2473,29 @@ align_aliases(struct ir3 *ir)
    ralloc_free(ctx);
 }
 
+/* OPC_QBOX reads its box size from the register numbered by a1.x; now that
+ * registers are allocated, load that number (the (w, h) pair follows (u, v)).
+ */
+static void
+ir3_fixup_qbox_a1(struct ir3 *ir)
+{
+   foreach_block (block, &ir->block_list) {
+      foreach_instr (instr, &block->instr_list) {
+         if (instr->opc != OPC_QBOX || !instr->address)
+            continue;
+         struct ir3_instruction *mov = instr->address->def->instr;
+         assert(mov->opc == OPC_MOV && (mov->srcs[0]->flags & IR3_REG_IMMED));
+         mov->srcs[0]->uim_val = instr->srcs[0]->num + 2;
+      }
+   }
+}
+
 bool
 ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
              bool can_speculate_preamble)
 {
+   ir3_fixup_qbox_a1(ir);
+
    struct ir3_legalize_ctx *ctx = rzalloc(ir, struct ir3_legalize_ctx);
    bool progress;
 
