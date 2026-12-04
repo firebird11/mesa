@@ -96,6 +96,9 @@ struct fd_device_funcs {
    struct fd_bo *(*bo_from_dmabuf)(struct fd_device *dev, int fd);
    /* optional: import as protected (secure) memory */
    struct fd_bo *(*bo_from_dmabuf_secure)(struct fd_device *dev, int fd);
+   /* optional: new buffer object whose GPU address and CPU mapping are both
+    * at iova (shared virtual memory) */
+   struct fd_bo *(*bo_new_at)(struct fd_device *dev, uint32_t size, uint64_t iova);
    void (*bo_close_handle)(struct fd_bo *bo);
 
    struct fd_pipe *(*pipe_new)(struct fd_device *dev, enum fd_pipe_id id,

@@ -2,6 +2,7 @@
 
 static const struct fd_device_funcs funcs = {
     .bo_new = kgsl_bo_new,
+    .bo_new_at = kgsl_bo_new_at,
     .pipe_new = kgsl_pipe_new,
     .bo_from_handle = kgsl_bo_from_handle,
     .bo_from_dmabuf = kgsl_bo_from_dmabuf,

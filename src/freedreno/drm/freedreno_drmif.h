@@ -301,6 +301,9 @@ struct fd_bo *fd_bo_from_handle(struct fd_device *dev, uint32_t handle,
 struct fd_bo *fd_bo_from_name(struct fd_device *dev, uint32_t name);
 struct fd_bo *fd_bo_from_dmabuf(struct fd_device *dev, int fd);
 struct fd_bo *fd_bo_from_dmabuf_secure(struct fd_device *dev, int fd);
+/* GPU address == CPU mapping == iova (SVM); NULL if unsupported (KGSL only) */
+struct fd_bo *fd_bo_new_at(struct fd_device *dev, uint32_t size, uint64_t iova);
+bool fd_device_has_bo_new_at(struct fd_device *dev);
 void fd_bo_mark_for_dump(struct fd_bo *bo);
 
 static inline uint64_t

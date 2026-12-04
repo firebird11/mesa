@@ -383,6 +383,13 @@ fd_init_screen_caps(struct fd_screen *screen)
 
    u_init_pipe_screen_caps(&screen->base, 1);
 
+   /* KGSL's window for USE_CPU_MAP (SVM) objects in 64-bit processes
+    * (KGSL_IOMMU_SVM_BASE64 .. KGSL_IOMMU_SVM_END64), see fd_bo_new_at */
+   if (sizeof(void *) == 8 && fd_device_has_bo_new_at(screen->dev)) {
+      caps->min_vma = 0x1000000000ull;
+      caps->max_vma = 0x4000000000ull;
+   }
+
    /* this is probably not totally correct.. but it's a start: */
 
    /* Supported features (boolean caps). */

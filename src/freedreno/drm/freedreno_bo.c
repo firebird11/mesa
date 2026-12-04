@@ -276,6 +276,31 @@ fd_bo_from_dmabuf_secure(struct fd_device *dev, int fd)
    return dev->funcs->bo_from_dmabuf_secure(dev, fd);
 }
 
+bool
+fd_device_has_bo_new_at(struct fd_device *dev)
+{
+   return !!dev->funcs->bo_new_at;
+}
+
+struct fd_bo *
+fd_bo_new_at(struct fd_device *dev, uint32_t size, uint64_t iova)
+{
+   if (!dev->funcs->bo_new_at)
+      return NULL;
+
+   struct fd_bo *bo = dev->funcs->bo_new_at(dev, size, iova);
+   if (!bo)
+      return NULL;
+
+   simple_mtx_lock(&table_lock);
+   _mesa_hash_table_insert(dev->handle_table, &bo->handle, bo);
+   simple_mtx_unlock(&table_lock);
+
+   fd_alloc_log(bo, FD_ALLOC_NONE, FD_ALLOC_ACTIVE);
+
+   return bo;
+}
+
 struct fd_bo *
 fd_bo_from_name(struct fd_device *dev, uint32_t name)
 {

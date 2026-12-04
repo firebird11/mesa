@@ -1895,6 +1895,50 @@ fd_resource_set_damage_region(struct pipe_screen *pscreen,
    }
 }
 
+/* Coarse-grained buffer SVM (rusticl's VM model) on KGSL: the frontend picks
+ * an address inside [min_vma, max_vma) and the buffer is recreated at that
+ * GPU address, mapped at the same CPU address (fd_bo_new_at). KGSL keeps its
+ * own allocations outside that window, so the VM reservation is bookkeeping.
+ */
+static struct pipe_vm_allocation *
+fd_alloc_vm(struct pipe_screen *pscreen, uint64_t start, uint64_t size)
+{
+   struct pipe_vm_allocation *alloc = CALLOC_STRUCT(pipe_vm_allocation);
+   if (alloc) {
+      alloc->start = start;
+      alloc->size = size;
+   }
+   return alloc;
+}
+
+static void
+fd_free_vm(struct pipe_screen *pscreen, struct pipe_vm_allocation *alloc)
+{
+   FREE(alloc);
+}
+
+static bool
+fd_resource_assign_vma(struct pipe_screen *pscreen, struct pipe_resource *prsc,
+                       uint64_t address)
+{
+   struct fd_resource *rsc = fd_resource(prsc);
+
+   assert(prsc->flags & PIPE_RESOURCE_FLAG_FRONTEND_VM);
+   if (prsc->target != PIPE_BUFFER || !address)
+      return false;
+
+   struct fd_bo *bo = fd_bo_new_at(fd_screen(pscreen)->dev, prsc->width0, address);
+   if (!bo)
+      return false;
+
+   fd_bo_del(rsc->bo);
+   rsc->bo = NULL;
+   fd_resource_set_bo(rsc, bo);
+   util_range_set_empty(&rsc->valid_buffer_range);
+   fd_bc_invalidate_resource(rsc, true);
+   return true;
+}
+
 void
 fd_resource_screen_init(struct pipe_screen *pscreen)
 {
@@ -1924,6 +1968,12 @@ fd_resource_screen_init(struct pipe_screen *pscreen)
    pscreen->memobj_create_from_handle = fd_memobj_create_from_handle;
    pscreen->memobj_destroy = fd_memobj_destroy;
    pscreen->resource_from_memobj = fd_resource_from_memobj;
+
+   if (sizeof(void *) == 8 && fd_device_has_bo_new_at(screen->dev)) {
+      pscreen->alloc_vm = fd_alloc_vm;
+      pscreen->free_vm = fd_free_vm;
+      pscreen->resource_assign_vma = fd_resource_assign_vma;
+   }
 }
 
 static void

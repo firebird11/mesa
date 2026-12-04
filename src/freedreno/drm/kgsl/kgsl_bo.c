@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include <errno.h>
 #include <sys/ioctl.h>
 #include <linux/dma-buf.h>
@@ -101,6 +102,11 @@ kgsl_bo_destroy(struct fd_bo *bo)
         struct fd_pipe *pipe = bo->fences[i]->pipe;
         pipe->funcs->wait(pipe, bo->fences[i], ~0);
     }
+
+    /* SVM: the frontend owns (and unmaps, then may reuse) the CPU range; KGSL
+     * keeps the object alive while that mapping exists. */
+    if (to_kgsl_bo(bo)->svm)
+        bo->map = NULL;
 
     fd_bo_fini_common(bo);
 }
@@ -355,5 +361,54 @@ kgsl_bo_new(struct fd_device *dev, uint32_t size, uint32_t flags)
 
     to_kgsl_bo(bo)->bo_type = KGSL_BO_NATIVE;
 
+    return bo;
+}
+
+/* Shared virtual memory as the vendor OpenCL driver does it: with
+ * KGSL_MEMFLAGS_USE_CPU_MAP the GPU address is set by mmap(), so mapping the
+ * object at iova (MAP_FIXED, inside KGSL's SVM window) gives GPU address ==
+ * CPU address == iova. Any previous mapping there (e.g. the frontend's
+ * reservation) is replaced by the object.
+ */
+struct fd_bo *
+kgsl_bo_new_at(struct fd_device *dev, uint32_t size, uint64_t iova)
+{
+    struct kgsl_gpumem_alloc_id req = {
+        .size = size,
+        .flags = KGSL_MEMFLAGS_USE_CPU_MAP,
+    };
+
+    if (kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_GPUMEM_ALLOC_ID, &req)) {
+        ERROR_MSG("GPUMEM_ALLOC_ID (USE_CPU_MAP) failed (%s)", strerror(errno));
+        return NULL;
+    }
+
+    void *map = os_mmap((void *)(uintptr_t)iova, req.mmapsize ? req.mmapsize : size,
+                        PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, dev->fd,
+                        (off_t)req.id << 12);
+    if (map == MAP_FAILED || (uintptr_t)map != iova) {
+        ERROR_MSG("SVM mmap at 0x%" PRIx64 " failed (%s)", iova, strerror(errno));
+        struct kgsl_gpumem_free_id free_req = { .id = req.id };
+        kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_GPUMEM_FREE_ID, &free_req);
+        return NULL;
+    }
+
+    struct fd_bo *bo = kgsl_bo_from_handle(dev, size, req.id);
+    if (!bo || to_kgsl_bo(bo)->iova != iova) {
+        ERROR_MSG("SVM object not at 0x%" PRIx64, iova);
+        os_munmap(map, req.mmapsize ? req.mmapsize : size);
+        if (bo) {
+            kgsl_bo_close_handle(bo);
+            free(to_kgsl_bo(bo));
+        } else {
+            struct kgsl_gpumem_free_id free_req = { .id = req.id };
+            kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_GPUMEM_FREE_ID, &free_req);
+        }
+        return NULL;
+    }
+
+    bo->map = map;
+    to_kgsl_bo(bo)->bo_type = KGSL_BO_NATIVE;
+    to_kgsl_bo(bo)->svm = true;
     return bo;
 }

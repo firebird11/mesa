@@ -49,6 +49,7 @@ struct kgsl_bo {
     uint32_t queue_id;
     int import_fd; // fd for imported buffers
     bool secure; // KGSL_MEMFLAGS_SECURE: never CPU mapped
+    bool svm; // kgsl_bo_new_at: the CPU range at iova belongs to the frontend, never unmapped here
 
     enum {
         KGSL_BO_NATIVE,
@@ -58,6 +59,7 @@ struct kgsl_bo {
 FD_DEFINE_CAST(fd_bo, kgsl_bo);
 
 struct fd_bo *kgsl_bo_new(struct fd_device *dev, uint32_t size, uint32_t flags);
+struct fd_bo *kgsl_bo_new_at(struct fd_device *dev, uint32_t size, uint64_t iova);
 struct fd_bo *kgsl_bo_from_dmabuf(struct fd_device *dev, int fd);
 void kgsl_bo_sync_for_gpu(struct fd_bo *bo);
 struct fd_bo *kgsl_bo_from_dmabuf_secure(struct fd_device *dev, int fd);
