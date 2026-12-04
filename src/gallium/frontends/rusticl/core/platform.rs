@@ -237,6 +237,30 @@ impl Platform {
     }
 
     fn init(&'static mut self) {
+        // Android: stderr of vendor processes goes nowhere, so a panic (which aborts in our
+        // extern "C" entry points) would leave no trace. Forward panics to logcat.
+        #[cfg(target_os = "android")]
+        {
+            unsafe extern "C" {
+                fn mesa_log(level: std::ffi::c_int, tag: *const std::ffi::c_char,
+                            format: *const std::ffi::c_char, ...);
+            }
+            let default = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                let thread = std::thread::current();
+                let msg = format!(
+                    "panic in thread {}: {info}\n{}",
+                    thread.name().unwrap_or("?"),
+                    std::backtrace::Backtrace::force_capture()
+                );
+                if let Ok(msg) = std::ffi::CString::new(msg.replace('\0', " ")) {
+                    // MESA_LOG_ERROR = 0
+                    unsafe { mesa_log(0, c"rusticl".as_ptr(), c"%s".as_ptr(), msg.as_ptr()) };
+                }
+                default(info);
+            }));
+        }
+
         unsafe {
             glsl_type_singleton_init_or_ref();
         }
