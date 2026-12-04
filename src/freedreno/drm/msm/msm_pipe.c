@@ -94,6 +94,8 @@ msm_pipe_set_param(struct fd_pipe *pipe, enum fd_param_id param, uint64_t value)
    switch (param) {
    case FD_SYSPROF:
       return set_param(pipe, MSM_PARAM_SYSPROF, value);
+   case FD_PERF_MAX:
+      return -1; /* no msm equivalent, devfreq decides */
    default:
       ERROR_MSG("invalid param id: %d", param);
       return -1;

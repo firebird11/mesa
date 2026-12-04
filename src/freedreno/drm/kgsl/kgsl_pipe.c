@@ -186,6 +186,47 @@ kgsl_pipe_set_param(struct fd_pipe *pipe, uint32_t param, uint64_t value)
         return 0;
     }
 
+    if (param == FD_PERF_MAX && value) {
+        /* As the vendor OpenCL driver does: a context flagged PWR_CONSTRAINT
+         * with a "max power level" constraint, so KGSL raises the GPU (and
+         * bus) to the top level while this context's submits are in flight
+         * instead of waiting for DCVS to ramp up on short compute bursts.
+         * Only valid before any submit (replaces the context). */
+        struct kgsl_drawctxt_create req = {
+            .flags = KGSL_PIPE_CTX_FLAGS | KGSL_CONTEXT_PWR_CONSTRAINT |
+                     (kgsl_pipe->secure ? KGSL_CONTEXT_SECURE : 0),
+        };
+        if (kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req))
+            return -1;
+
+        struct kgsl_device_constraint_pwrlevel level = {
+            .level = KGSL_CONSTRAINT_PWR_MAX,
+        };
+        struct kgsl_device_constraint constraint = {
+            .type = KGSL_CONSTRAINT_PWRLEVEL,
+            .context_id = req.drawctxt_id,
+            .data = &level,
+            .size = sizeof(level),
+        };
+        struct kgsl_device_getproperty prop = {
+            .type = KGSL_PROP_PWR_CONSTRAINT,
+            .value = &constraint,
+            .sizebytes = sizeof(constraint),
+        };
+        if (kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_SETPROPERTY, &prop)) {
+            struct kgsl_drawctxt_destroy destroy = { .drawctxt_id = req.drawctxt_id };
+            kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &destroy);
+            return -1;
+        }
+
+        struct kgsl_drawctxt_destroy destroy = {
+            .drawctxt_id = kgsl_pipe->queue_id,
+        };
+        kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &destroy);
+        kgsl_pipe->queue_id = req.drawctxt_id;
+        return 0;
+    }
+
     ERROR_MSG("kgsl_pipe_set_param: unsupported param %u", param);
     return -1;
 }

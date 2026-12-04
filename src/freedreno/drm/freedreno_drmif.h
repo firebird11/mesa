@@ -49,6 +49,7 @@ enum fd_param_id {
    FD_VA_SIZE,       /* GPU virtual address size */
    FD_UCHE_TRAP_BASE,
    FD_PROTECTED,     /* get: protected contexts + memory supported, set: make the pipe's context protected (before any submit) */
+   FD_PERF_MAX,      /* set (before any submit): keep the GPU at its top power level while the pipe's work runs (KGSL) */
 };
 
 enum fd_reset_status {

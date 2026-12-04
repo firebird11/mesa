@@ -669,6 +669,13 @@ fd_context_init(struct fd_context *ctx, struct pipe_screen *pscreen,
    ctx->screen = screen;
    ctx->pipe = fd_pipe_new2(screen->dev, FD_PIPE_3D, prio);
 
+   /* Compute-only contexts (OpenCL) run short bursts that DCVS reacts to too
+    * late; ask for the top power level while their work runs, as the vendor
+    * OpenCL driver does on KGSL. Best effort: msm has no equivalent. */
+   if (ctx->pipe && (flags & PIPE_CONTEXT_COMPUTE_ONLY) &&
+       !debug_get_bool_option("FD_NO_PERF_MAX", false))
+      fd_pipe_set_param(ctx->pipe, FD_PERF_MAX, 1);
+
    ctx->in_fence_fd = -1;
 
    if (fd_device_version(screen->dev) >= FD_VERSION_ROBUSTNESS) {
