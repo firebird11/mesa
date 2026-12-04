@@ -530,6 +530,7 @@ impl NirKernelBuild {
                 .args
                 .iter()
                 .enumerate()
+                .filter(|(_, a)| a.kind != QcomArgKind::Image)
                 .map(|(i, a)| {
                     let live = out.compiled_args.iter().find(|c| {
                         c.kind == CompiledKernelArgType::APIArg(i) && !c.dead
@@ -542,6 +543,7 @@ impl NirKernelBuild {
                             QcomArgKind::Scalar => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_SCALAR as u32,
                             QcomArgKind::Global => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_GLOBAL as u32,
                             QcomArgKind::Struct => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_STRUCT as u32,
+                            QcomArgKind::Image => unreachable!(),
                         },
                     }
                 })
@@ -559,6 +561,7 @@ impl NirKernelBuild {
                 num_args: args.len() as u32,
                 args: args.as_ptr(),
                 input_size: out.input_size,
+                num_images: kernel.args.iter().filter(|a| a.kind == QcomArgKind::Image).count() as u32,
             };
             // SAFETY: the driver copies what it needs; same sharing rules as NIR CSOs.
             KernelDevStateVariant::Cso(unsafe { SharedCSOWrapper::new_native(dev, &native) })

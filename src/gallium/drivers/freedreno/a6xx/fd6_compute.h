@@ -27,6 +27,8 @@ struct fd6_compute_state {
    uint32_t num_args;
    struct pipe_qcom_native_arg *args;
    uint32_t arg_dwords;      /* const dwords covered by the arg slots, from c20 */
+   uint32_t num_images;      /* t#0.. / s#0.. */
+   void *default_sampler;    /* for images read without an app sampler */
 };
 
 template <chip CHIP>

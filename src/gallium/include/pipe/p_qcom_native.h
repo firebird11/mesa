@@ -11,7 +11,8 @@
  * Qualcomm compiler assumed: kernel argument i in const vec4 c(20+i) (64-bit
  * pointers in .xy), by-value structs passed as a pointer to a copy, literal
  * constants preloaded, separate (non-merged) half/full register files, and
- * workgroup id / size / id*size preloaded in high registers.
+ * workgroup id / size / id*size preloaded in high registers. Read-only images
+ * take no const slot; they are texture/sampler slots t#i/s#i in arg order.
  *
  * A frontend passes a struct pipe_qcom_native_cs as pipe_compute_state::prog
  * with ir_type PIPE_SHADER_IR_NATIVE_QCOM. The driver copies what it needs.
@@ -57,6 +58,7 @@ struct pipe_qcom_native_cs {
    uint32_t num_args;
    const struct pipe_qcom_native_arg *args;
    uint32_t input_size;       /* size of the frontend's kernel input buffer */
+   uint32_t num_images;       /* read-only images, bound at t#0.. / s#0.. in arg order */
 };
 
 #define PIPE_QCOM_NATIVE_MAGIC 0x51434e31 /* "QCN1" */

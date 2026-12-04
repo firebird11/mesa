@@ -274,6 +274,7 @@ fd6_native_compute_state_create(struct pipe_context *pctx,
    v->local_size_variable = true;
    v->cs.local_invocation_id = n->localid_regid;
    v->cs.work_group_id = n->wgid_regid;
+   v->num_samp = n->num_images;
 
    v->bo = fd_bo_new(screen->dev, sz, FD_BO_NOMAP, "qcom-native-cs");
    fd_bo_upload(v->bo, v->bin, 0, sz);
@@ -291,6 +292,18 @@ fd6_native_compute_state_create(struct pipe_context *pctx,
       malloc(n->num_args * sizeof(*cp->args));
    memcpy(cp->args, n->args, n->num_args * sizeof(*cp->args));
    cp->arg_dwords = 4 * n->num_args;
+   cp->num_images = n->num_images;
+   if (n->num_images) {
+      /* image reads without a sampler, as the Qualcomm driver does them:
+       * nearest, texel coords, zero outside the image (clamp to border 0)
+       */
+      struct pipe_sampler_state ss = {};
+      ss.wrap_s = ss.wrap_t = ss.wrap_r = PIPE_TEX_WRAP_CLAMP_TO_BORDER;
+      ss.min_img_filter = ss.mag_img_filter = PIPE_TEX_FILTER_NEAREST;
+      ss.min_mip_filter = PIPE_TEX_MIPFILTER_NONE;
+      ss.unnormalized_coords = true;
+      cp->default_sampler = pctx->create_sampler_state(pctx, &ss);
+   }
 
    cp->stateobj = fd_ringbuffer_new_shareable_object(ctx->pipe, 0x1000);
    fd_cs cs(cp->stateobj);
@@ -372,6 +385,17 @@ fd6_launch_grid(struct fd_context *ctx, const struct pipe_grid_info *info) in_dt
       }
 
       simple_mtx_unlock(&lock);
+   }
+
+   /* Qualcomm kernels take no sampler args: their image reads always use
+    * the driver's implicit sampler (s#i next to t#i).
+    */
+   if (cp->native && cp->num_images) {
+      void *samplers[16];
+      for (unsigned i = 0; i < MIN2(cp->num_images, 16); i++)
+         samplers[i] = cp->default_sampler;
+      ctx->base.bind_sampler_states(&ctx->base, MESA_SHADER_COMPUTE, 0,
+                                    MIN2(cp->num_images, 16), samplers);
    }
 
    fd_cs cs(ctx->batch->draw);
@@ -524,6 +548,8 @@ fd6_compute_state_delete(struct pipe_context *pctx, void *_hwcso)
 {
    struct fd6_compute_state *hwcso = (struct fd6_compute_state *)_hwcso;
    if (hwcso->native) {
+      if (hwcso->default_sampler)
+         pctx->delete_sampler_state(pctx, hwcso->default_sampler);
       fd_bo_del(hwcso->v->bo);
       ralloc_free(hwcso->native_shader);
       free(hwcso->args);

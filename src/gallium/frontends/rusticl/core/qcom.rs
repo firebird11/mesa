@@ -13,7 +13,8 @@
 //!    from 0; type 0xa is the ISA (8 bytes per instruction, kernels back to back in kernel order,
 //!    each ending with `end`), type 6 holds literal constants (`[value, 0, 0, 0, const_dword, ..]`,
 //!    entsize 0x28), type 0x25 holds `[?, wgid_regid, wgsize_regid, wgoffset_regid]`.
-//!  - per kernel: its name string, immediately followed by one record per argument: 0x90 bytes of
+//!  - per kernel: its name string (kernels with images: two more dwords), then one record per
+//!    argument (read-only images: field 2 is 5, const_dword 0, type 9): 0x90 bytes of
 //!    fields `[stride, index, 2, const_dword, size_bits, type_code, ..]` and then the argument's
 //!    name and type name concatenated (`pfInpImageXfloat*`), NUL padded up to `stride`.
 
@@ -30,6 +31,8 @@ pub enum QcomArgKind {
     Scalar,
     Global,
     Struct,
+    /// read-only image2d_t: no const slot, texture/sampler slot in arg order
+    Image,
 }
 
 pub struct QcomArg {
@@ -68,17 +71,18 @@ fn cstr_at(b: &[u8], off: usize) -> Option<&str> {
     (!s.is_empty() && s.bytes().all(|c| c.is_ascii_graphic() || c == b' ')).then_some(s)
 }
 
-/// The printable string that ends (with NUL padding) right before `off`.
+/// The printable string that ends right before `off`, allowing NUL padding and a few
+/// non-text bytes in between (kernels with images have two extra dwords there).
 fn cstr_before(b: &[u8], off: usize) -> Option<&str> {
     let mut end = off;
-    while end > 0 && b[end - 1] == 0 {
+    while end > 0 && off - end < 16 && !(b[end - 1].is_ascii_graphic() || b[end - 1] == b' ') {
         end -= 1;
     }
     let mut start = end;
     while start > 0 && (b[start - 1].is_ascii_graphic() || b[start - 1] == b' ') {
         start -= 1;
     }
-    (start < end && off - end <= 4)
+    (start < end && off - end < 16)
         .then(|| std::str::from_utf8(&b[start..end]).ok())
         .flatten()
 }
@@ -92,6 +96,10 @@ fn split_name_type(s: &str, kind: QcomArgKind) -> Option<(String, String)> {
     if kind == QcomArgKind::Struct {
         let i = s.find("struct ")?;
         return Some((s[..i].to_owned(), s[i..].to_owned()));
+    }
+    if kind == QcomArgKind::Image {
+        let n = s.strip_suffix("image2d_t")?;
+        return Some((n.to_owned(), "image2d_t".to_owned()));
     }
     // longest matching base type wins (uint vs int, uchar vs char)
     let mut best: Option<&str> = None;
@@ -174,9 +182,10 @@ impl QcomProgram {
                 break;
             };
             let s = stride as usize;
-            if two != 2
+            let is_image = two == 5 && code == 9 && cdw == 0;
+            if !(two == 2 || is_image)
                 || !(ARG_FIELDS + 4..=ARG_FIELDS + 256).contains(&s)
-                || cdw != ARG_BASE_DWORD + 4 * idx
+                || (!is_image && (cdw < ARG_BASE_DWORD || cdw >= ARG_BASE_DWORD + 4 * (idx + 1)))
             {
                 p += 4;
                 continue;
@@ -186,6 +195,7 @@ impl QcomProgram {
                 continue;
             };
             let kind = match code {
+                0x9 if is_image => QcomArgKind::Image,
                 0xa => QcomArgKind::Global,
                 0xb => QcomArgKind::Struct,
                 0x1 | 0x5 => QcomArgKind::Scalar,
@@ -257,6 +267,7 @@ impl QcomProgram {
                 .iter()
                 .map(|a| match a.kind {
                     QcomArgKind::Global => format!("global {} {}", a.type_name, a.name),
+                    QcomArgKind::Image => format!("read_only {} {}", a.type_name, a.name),
                     _ => format!("{} {}", a.type_name, a.name),
                 })
                 .collect();
@@ -266,6 +277,9 @@ impl QcomProgram {
                 let _ = match (a.kind, a.type_name.as_str()) {
                     (QcomArgKind::Global, _) => writeln!(src, "      acc += (ulong){};", a.name),
                     (QcomArgKind::Struct, _) => writeln!(src, "      acc += {}.b[0];", a.name),
+                    (QcomArgKind::Image, _) => {
+                        writeln!(src, "      acc += read_imageui({}, (int2)(0, 0)).x;", a.name)
+                    }
                     (_, "float") => writeln!(src, "      acc += as_uint({});", a.name),
                     (_, "half") => writeln!(src, "      acc += as_ushort({});", a.name),
                     _ => writeln!(src, "      acc += (ulong){};", a.name),
