@@ -1984,6 +1984,18 @@ impl Kernel {
             };
 
             let nir_kernel_build = &nir_kernel_builds[variant];
+            // qcom_convolve_imagef on images other than 8-bit UNORM runs in software
+            // (rusticl_lower_qcom_image_ops), which reads the software-layout weights.
+            // shortcut: decided per launch from the read-only image args, not per call; fine
+            // while no kernel samples 8-bit and other images around one convolve.
+            let qcom_sw_weights = args.iter().zip(&arg_values).any(|(a, v)| {
+                a.kind == KernelArgType::Texture
+                    && matches!(v, Some(KernelArgValue::Image(i)) if {
+                        let i = &image_arcs[&(i.as_ptr() as usize)];
+                        i.qcom_weight.get().is_none()
+                            && i.image_format.image_channel_data_type != CL_UNORM_INT8
+                    })
+            });
             let mut exec_builder =
                 KernelExecBuilder::new(ctx.dev, nir_kernel_build.input_size, buffer_arcs.len() + 2);
             // Set it once so we get the alignment padding right
@@ -2093,7 +2105,12 @@ impl Kernel {
                                 }
                             }
                             KernelArgValue::Image(image) => {
-                                let image = &image_arcs[&(image.as_ptr() as usize)];
+                                let mut image = &image_arcs[&(image.as_ptr() as usize)];
+                                if qcom_sw_weights {
+                                    if let Some(sw) = image.qcom_weight_sw.get() {
+                                        image = sw;
+                                    }
+                                }
                                 let (formats, orders) = if api_arg.kind == KernelArgType::Image {
                                     iviews.push(image.image_view(ctx, false)?);
                                     (&mut img_formats, &mut img_orders)

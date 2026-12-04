@@ -8,6 +8,7 @@
 
 #include "nir.h"
 #include "nir_builder.h"
+#include "util/set.h"
 
 #include "rusticl_nir.h"
 
@@ -43,6 +44,11 @@ rusticl_lower_intrinsics_instr(
         }
 
         val = intrins->src[0].ssa;
+
+        /* a cast of a plain image index (rusticl_lower_qcom_image_ops): use the index */
+        if (nir_def_is_deref(val) && nir_def_as_deref(val)->deref_type == nir_deref_type_cast &&
+            !nir_deref_instr_parent(nir_def_as_deref(val)))
+            val = nir_def_as_deref(val)->parent.ssa;
 
         if (nir_def_is_deref(val)) {
             nir_deref_instr *deref = nir_def_as_deref(val);
@@ -211,11 +217,19 @@ rusticl_insert_libclc_config(nir_shader *shader)
  * core/qcom.rs): replace calls to the noinline __rusticl_qcom_* helpers with
  * the matching texture op before functions get inlined. The helpers take
  * (return pointer, image, sampler, vec2 coord, vec2 size).
+ *
+ * The texture-unit ops match the vendor driver only on 8-bit UNORM images: on
+ * 16-bit formats the a6xx op returns garbage (the vendor's too, for UNORM16; its
+ * camera P010 planes use a format we don't have). So the op is guarded by the
+ * image's data type and other images keep the call, i.e. the software body.
+ * Done here rather than in the CL source so kernels rebuilt from older cached
+ * SPIR-V get the guard too.
  */
 static bool
 lower_qcom_image_op(nir_builder *b, nir_instr *instr, void *data)
 {
-   if (instr->type != nir_instr_type_call)
+   struct set *sw_calls = data;
+   if (instr->type != nir_instr_type_call || _mesa_set_search(sw_calls, instr))
       return false;
 
    nir_call_instr *call = nir_instr_as_call(instr);
@@ -229,61 +243,50 @@ lower_qcom_image_op(nir_builder *b, nir_instr *instr, void *data)
 
    b->cursor = nir_before_instr(instr);
 
-   if (conv) {
-      /* (ret, image, sampler, coord, weight image) */
-      nir_deref_instr *img =
-         nir_build_deref_cast(b, call->params[1].ssa, nir_var_image,
-                              glsl_image_type(GLSL_SAMPLER_DIM_2D, false, GLSL_TYPE_FLOAT), 0);
-      nir_deref_instr *smp =
-         nir_build_deref_cast(b, call->params[2].ssa, nir_var_uniform,
-                              glsl_bare_sampler_type(), 0);
-      nir_deref_instr *wgt =
-         nir_build_deref_cast(b, call->params[4].ssa, nir_var_image,
-                              glsl_image_type(GLSL_SAMPLER_DIM_2D, false, GLSL_TYPE_FLOAT), 0);
-
-      nir_tex_instr *tex = nir_tex_instr_create(b->shader, 4);
-      tex->op = nir_texop_sample_weighted_qcom;
-      tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
-      tex->dest_type = nir_type_float32;
-      tex->coord_components = 2;
-      tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_texture_deref, &img->def);
-      tex->src[1] = nir_tex_src_for_ssa(nir_tex_src_sampler_deref, &smp->def);
-      tex->src[2] = nir_tex_src_for_ssa(nir_tex_src_coord, call->params[3].ssa);
-      tex->src[3] = nir_tex_src_for_ssa(nir_tex_src_texture_2_deref, &wgt->def);
-      nir_def_init(&tex->instr, &tex->def, 4, 32);
-      nir_builder_instr_insert(b, &tex->instr);
-
-      nir_deref_instr *ret =
-         nir_build_deref_cast(b, call->params[0].ssa, nir_var_function_temp,
-                              glsl_vec4_type(), 0);
-      nir_store_deref(b, ret, &tex->def, 0xf);
-      nir_instr_remove(instr);
-      return true;
-   }
-
+   const struct glsl_type *img_type =
+      glsl_image_type(GLSL_SAMPLER_DIM_2D, false, GLSL_TYPE_FLOAT);
    nir_deref_instr *img =
-      nir_build_deref_cast(b, call->params[1].ssa, nir_var_image,
-                           glsl_image_type(GLSL_SAMPLER_DIM_2D, false, GLSL_TYPE_FLOAT), 0);
+      nir_build_deref_cast(b, call->params[1].ssa, nir_var_image, img_type, 0);
    nir_deref_instr *smp =
       nir_build_deref_cast(b, call->params[2].ssa, nir_var_uniform,
                            glsl_bare_sampler_type(), 0);
 
+   /* image_deref_format is lowered to (CL data type - CL_SNORM_INT8) */
+   nir_def *fmt = nir_image_deref_format(b, 32, &img->def);
+   nir_push_if(b, nir_ieq_imm(b, fmt, CL_UNORM_INT8 - CL_SNORM_INT8));
+
    nir_tex_instr *tex = nir_tex_instr_create(b->shader, 4);
-   tex->op = nir_texop_box_filter_qcom;
    tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
    tex->dest_type = nir_type_float32;
    tex->coord_components = 2;
    tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_texture_deref, &img->def);
    tex->src[1] = nir_tex_src_for_ssa(nir_tex_src_sampler_deref, &smp->def);
    tex->src[2] = nir_tex_src_for_ssa(nir_tex_src_coord, call->params[3].ssa);
-   tex->src[3] = nir_tex_src_for_ssa(nir_tex_src_box_size, call->params[4].ssa);
+   if (conv) {
+      /* (ret, image, sampler, coord, weight image) */
+      nir_deref_instr *wgt =
+         nir_build_deref_cast(b, call->params[4].ssa, nir_var_image, img_type, 0);
+      tex->op = nir_texop_sample_weighted_qcom;
+      tex->src[3] = nir_tex_src_for_ssa(nir_tex_src_texture_2_deref, &wgt->def);
+   } else {
+      /* (ret, image, sampler, coord, box size) */
+      tex->op = nir_texop_box_filter_qcom;
+      tex->src[3] = nir_tex_src_for_ssa(nir_tex_src_box_size, call->params[4].ssa);
+   }
    nir_def_init(&tex->instr, &tex->def, 4, 32);
    nir_builder_instr_insert(b, &tex->instr);
-
    nir_deref_instr *ret =
       nir_build_deref_cast(b, call->params[0].ssa, nir_var_function_temp,
                            glsl_vec4_type(), 0);
    nir_store_deref(b, ret, &tex->def, 0xf);
+
+   nir_push_else(b, NULL);
+   nir_call_instr *sw = nir_call_instr_create(b->shader, call->callee);
+   for (unsigned i = 0; i < call->num_params; i++)
+      sw->params[i] = nir_src_for_ssa(call->params[i].ssa);
+   nir_builder_instr_insert(b, &sw->instr);
+   _mesa_set_add(sw_calls, &sw->instr);
+   nir_pop_if(b, NULL);
 
    nir_instr_remove(instr);
    return true;
@@ -292,7 +295,11 @@ lower_qcom_image_op(nir_builder *b, nir_instr *instr, void *data)
 bool
 rusticl_lower_qcom_image_ops(nir_shader *nir)
 {
-   return nir_shader_instructions_pass(nir, lower_qcom_image_op, nir_metadata_none, NULL);
+   struct set *sw_calls = _mesa_pointer_set_create(NULL);
+   bool progress =
+      nir_shader_instructions_pass(nir, lower_qcom_image_op, nir_metadata_none, sw_calls);
+   _mesa_set_destroy(sw_calls, NULL);
+   return progress;
 }
 
 /* Returns the def a 64-bit address was packed from, looking through

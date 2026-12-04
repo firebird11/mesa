@@ -296,7 +296,8 @@ impl QcomProgram {
 
 /// Qualcomm OpenCL C built-ins (cl_qcom_accelerated_image_ops) used by Android camera kernels.
 /// Each forwards to a `noinline` `__rusticl_qcom_*` helper; `rusticl_lower_qcom_image_ops`
-/// replaces calls to the helpers it supports (box filter) with the hardware texture op before
+/// replaces calls to the helpers it supports (on 8-bit UNORM images only, checked at run time; other
+/// formats keep the call) with the hardware texture op before
 /// functions are inlined; RUSTICL_DEBUG=qcom_sw_image_ops keeps the software bodies, which match
 /// the vendor driver as well (LOG 2026-12-04).
 pub const QCOM_BUILTINS_CLC: &str = "\

@@ -654,6 +654,9 @@ pub struct Image {
     maps: Mutex<TrackedPointers<usize, Mapping<ImageMapping>>>,
     /// cl_qcom_accelerated_image_ops weight image: [width, height, center_x, center_y, phases]
     pub qcom_weight: OnceLock<[u8; 5]>,
+    /// Software-layout copy of a texture-unit weight image, bound instead when the launch's images
+    /// are not 8-bit UNORM (the software convolve runs then, see core/qcom.rs).
+    pub qcom_weight_sw: OnceLock<Arc<Image>>,
 }
 
 impl Deref for Buffer {
@@ -1080,6 +1083,7 @@ impl MemBase {
             image_elem_size: image_elem_size,
             maps: Mutex::new(TrackedPointers::new()),
             qcom_weight: OnceLock::new(),
+            qcom_weight_sw: OnceLock::new(),
         }))
     }
 
@@ -1207,6 +1211,7 @@ impl MemBase {
                 image_elem_size: gl_mem_props.pixel_size,
                 maps: Mutex::new(TrackedPointers::new()),
                 qcom_weight: OnceLock::new(),
+                qcom_weight_sw: OnceLock::new(),
             })
             .into_cl()
         })

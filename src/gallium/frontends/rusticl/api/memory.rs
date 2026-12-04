@@ -921,6 +921,22 @@ fn create_image_with_properties(
     if !image_desc.is_null() && unsafe { (*image_desc).image_type } == CL_MEM_OBJECT_WEIGHT_IMAGE_QCOM {
         return create_weight_image_qcom(context, properties, flags, image_format, image_desc, host_ptr);
     }
+    if !image_format.is_null()
+        && !image_desc.is_null()
+        && matches!(
+            unsafe { (*image_format).image_channel_order },
+            CL_QCOM_NV12
+                | CL_QCOM_NV12_Y
+                | CL_QCOM_NV12_UV
+                | CL_QCOM_P010
+                | CL_QCOM_P010_Y
+                | CL_QCOM_P010_UV
+        )
+    {
+        // SAFETY: both checked for NULL above.
+        let (format, desc) = unsafe { (&*image_format, &*image_desc) };
+        return create_nv12_qcom(context, properties, flags, format, desc, host_ptr);
+    }
 
     let c = Context::arc_from_raw(context)?;
 
@@ -978,6 +994,101 @@ fn create_image_with_properties(
     Ok(MemBase::new_image(c, parent, flags, format, desc, elem_size, host_ptr, props)?.into_cl())
 }
 
+// cl_qcom_other_image NV12 / P010, as the camera's GPU nodes (ARC_CHIGPU) use them: a YUV image on
+// an ION buffer, then Y and UV plane images created with mem_object = the YUV image and its
+// width/height. Layout as the vendor driver uses it (measured with tools/clre/nv12probe.c; Venus
+// style): row pitch = width in bytes aligned to 128 samples, Y plane height aligned to 32 rows,
+// planes 4 KiB aligned (clGetDeviceImageInfoQCOM's slice pitch is not the UV offset). The UV plane
+// is width/2 x height/2.
+const CL_QCOM_NV12: cl_channel_order = 0x4133;
+const CL_QCOM_NV12_Y: cl_channel_order = 0x4134;
+const CL_QCOM_NV12_UV: cl_channel_order = 0x4135;
+const CL_QCOM_P010: cl_channel_order = 0x413C;
+const CL_QCOM_P010_Y: cl_channel_order = 0x413D;
+const CL_QCOM_P010_UV: cl_channel_order = 0x413E;
+const CL_QCOM_UNORM_INT10: cl_channel_type = 0x415D;
+
+fn yuv_layout_qcom(w: usize, h: usize, bytes: usize) -> (usize, usize, usize) {
+    let pitch = (w * bytes).next_multiple_of(128 * bytes);
+    let y_size = (pitch * h.next_multiple_of(32)).next_multiple_of(4096);
+    let uv_size = (pitch * h.div_ceil(2).next_multiple_of(16)).next_multiple_of(4096);
+    (pitch, y_size, uv_size)
+}
+
+fn create_nv12_qcom(
+    context: cl_context,
+    properties: *const cl_mem_properties,
+    flags: cl_mem_flags,
+    format: &cl_image_format,
+    desc: &cl_image_desc,
+    host_ptr: *mut c_void,
+) -> CLResult<cl_mem> {
+    let order = format.image_channel_order;
+    let p010 = matches!(order, CL_QCOM_P010 | CL_QCOM_P010_Y | CL_QCOM_P010_UV);
+    let want_type = if p010 { CL_QCOM_UNORM_INT10 } else { CL_UNORM_INT8 };
+    if format.image_channel_data_type != want_type || desc.image_type != CL_MEM_OBJECT_IMAGE2D {
+        return Err(CL_INVALID_IMAGE_FORMAT_DESCRIPTOR);
+    }
+    let (w, h) = (desc.image_width, desc.image_height);
+    if w == 0 || h == 0 {
+        return Err(CL_INVALID_IMAGE_SIZE);
+    }
+    let (pitch, y_size, uv_size) = yuv_layout_qcom(w, h, if p010 { 2 } else { 1 });
+    // SAFETY: mem_object is the active union member for 2D images.
+    let nv12 = unsafe { desc.anon_1.mem_object };
+
+    if order == CL_QCOM_NV12 || order == CL_QCOM_P010 {
+        if !nv12.is_null() {
+            return Err(CL_INVALID_IMAGE_DESCRIPTOR);
+        }
+        // shortcut: the NV12 image is a plain buffer holding both planes; only its plane images
+        // work as images (all the known user needs). Make it a real image if a kernel reads NV12.
+        // the camera creates output images READ_ONLY too and writes them through WRITE_ONLY planes
+        // (the vendor driver allows it): keep the store read-write.
+        let flags = flags & !cl_mem_flags::from(CL_MEM_READ_ONLY | CL_MEM_WRITE_ONLY);
+        return create_buffer_with_properties(context, properties, flags, y_size + uv_size, host_ptr);
+    }
+
+    let parent = Buffer::arc_from_raw(nv12).map_err(|_| CL_INVALID_IMAGE_DESCRIPTOR)?;
+    if parent.size < y_size + uv_size || !host_ptr.is_null() {
+        return Err(CL_INVALID_IMAGE_DESCRIPTOR);
+    }
+    let uv = order == CL_QCOM_NV12_UV || order == CL_QCOM_P010_UV;
+    let store = if uv {
+        let pflags = parent.flags;
+        MemBase::new_sub_buffer(parent, pflags, y_size, uv_size).into_cl()
+    } else {
+        nv12
+    };
+    // shortcut: P010 samples (10 bits in the top of 16) are read as UNORM16: raw/65535 instead of
+    // the vendor's (raw >> 6)/1023, at most one 10-bit step off. Use a 10-bit view if that matters.
+    let plane_format = cl_image_format {
+        image_channel_order: if uv { CL_RG } else { CL_R },
+        image_channel_data_type: if p010 { CL_UNORM_INT16 } else { CL_UNORM_INT8 },
+    };
+    let mut plane_desc = cl_image_desc {
+        image_type: CL_MEM_OBJECT_IMAGE2D,
+        image_width: if uv { w.div_ceil(2) } else { w },
+        image_height: if uv { h.div_ceil(2) } else { h },
+        image_row_pitch: pitch,
+        ..Default::default()
+    };
+    plane_desc.anon_1.mem_object = store;
+    let res = create_image_with_properties(
+        context,
+        properties,
+        flags,
+        &plane_format,
+        &plane_desc,
+        ptr::null_mut(),
+    );
+    if uv {
+        // the plane image holds its own reference to the UV sub-buffer
+        Buffer::release(store)?;
+    }
+    res
+}
+
 // cl_qcom_accelerated_image_ops weight images (cl_weight_image_desc_qcom = cl_image_desc followed by
 // cl_weight_desc_qcom). Stored as a 2D image with one extra row holding center_x, center_y and the
 // separable flag, which qcom_convolve_imagef (core/qcom.rs) reads back.
@@ -1030,10 +1141,42 @@ fn create_weight_image_qcom(
         row
     };
 
+    // Software layout: the weights plus one row (center_x, center_y, separable), see core/qcom.rs.
+    let create_sw = || -> CLResult<cl_mem> {
+        let mut data = Vec::with_capacity(row * (h + 1));
+        for y in 0..h {
+            data.extend_from_slice(unsafe {
+                std::slice::from_raw_parts(host_ptr.cast::<u8>().add(y * pitch), row)
+            });
+        }
+        for x in 0..w {
+            data.extend(encode(meta.get(x).copied().unwrap_or(0)));
+        }
+        let desc = cl_image_desc {
+            image_type: CL_MEM_OBJECT_IMAGE2D,
+            image_width: w,
+            image_height: h + 1,
+            ..Default::default()
+        };
+        let flags = (flags & !cl_mem_flags::from(CL_MEM_USE_HOST_PTR))
+            | cl_mem_flags::from(CL_MEM_COPY_HOST_PTR);
+        create_image_with_properties(
+            context,
+            properties,
+            flags,
+            image_format,
+            &desc,
+            data.as_mut_ptr().cast(),
+        )
+    };
+
     // Texture-unit convolution (default): the vendor layout, a linear R16_FLOAT image whose view
     // carries the filter size and center. Separable: a 1D array with the horizontal taps in layer
     // 0 and the vertical ones in layer 1; otherwise a w x h 2D image.
-    if !Platform::dbg().qcom_sw_image_ops {
+    if Platform::dbg().qcom_sw_image_ops {
+        return create_sw();
+    }
+    {
         let separable = wd.flags & CL_WEIGHT_IMAGE_SEPARABLE_QCOM != 0;
         // FILTER_SIZE is 7 bits, FILTER_OFFSET 6 bits
         if w > 127 || h > 127 || wd.center_coord_x > 63 || wd.center_coord_y > 63 {
@@ -1091,33 +1234,13 @@ fn create_weight_image_qcom(
             wd.center_coord_y as u8,
             1,
         ]);
-        return Ok(mem);
+        // the software convolve (non-8-bit images) reads its weights from this copy
+        let sw_mem = create_sw()?;
+        let sw = Image::arc_from_raw(sw_mem)?;
+        Image::release(sw_mem)?;
+        let _ = Image::ref_from_raw(mem)?.qcom_weight_sw.set(sw);
+        Ok(mem)
     }
-    let mut data = Vec::with_capacity(row * (h + 1));
-    for y in 0..h {
-        data.extend_from_slice(unsafe {
-            std::slice::from_raw_parts(host_ptr.cast::<u8>().add(y * pitch), row)
-        });
-    }
-    for x in 0..w {
-        data.extend(encode(meta.get(x).copied().unwrap_or(0)));
-    }
-    let desc = cl_image_desc {
-        image_type: CL_MEM_OBJECT_IMAGE2D,
-        image_width: w,
-        image_height: h + 1,
-        ..Default::default()
-    };
-    let flags = (flags & !cl_mem_flags::from(CL_MEM_USE_HOST_PTR))
-        | cl_mem_flags::from(CL_MEM_COPY_HOST_PTR);
-    create_image_with_properties(
-        context,
-        properties,
-        flags,
-        image_format,
-        &desc,
-        data.as_mut_ptr().cast(),
-    )
 }
 
 // f32 -> f16 bits, round to nearest even (weights are small finite values)
