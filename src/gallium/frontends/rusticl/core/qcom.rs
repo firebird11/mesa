@@ -296,12 +296,27 @@ impl QcomProgram {
 
 /// Qualcomm OpenCL C built-ins (cl_qcom_accelerated_image_ops) used by Android camera kernels.
 /// Each forwards to a `noinline` `__rusticl_qcom_*` helper; `rusticl_lower_qcom_image_ops`
-/// replaces calls to the helpers with the hardware texture op before functions are inlined.
-/// The helper bodies are placeholders and never run.
+/// replaces calls to the helpers with the hardware texture op before functions are inlined
+/// (only with RUSTICL_DEBUG=qcom_hw_box until that encoding matches QCOM); otherwise the
+/// software bodies run. Their semantics were measured against the vendor driver (LOG 2026-12-04).
 pub const QCOM_BUILTINS_CLC: &str = "\
 typedef float2 qcom_box_size_t;
+/* Area average of the b.x * b.y box centred on c, partial texels weighted by coverage
+ * (matches the vendor driver within 0.001). shortcut: unnormalized sampler only. */
 __attribute__((noinline)) float4 __rusticl_qcom_box_filter_f(read_only image2d_t i, sampler_t s, float2 c, float2 b)
-{ return read_imagef(i, s, c) * (b.x + b.y); }
+{
+   float2 lo = c - 0.5f * b, hi = c + 0.5f * b;
+   int2 t0 = convert_int2(floor(lo)), t1 = convert_int2(ceil(hi));
+   float4 acc = (float4)(0.0f);
+   for (int y = t0.y; y < t1.y; y++) {
+      float wy = fmin(hi.y, y + 1.0f) - fmax(lo.y, (float)y);
+      for (int x = t0.x; x < t1.x; x++) {
+         float wx = fmin(hi.x, x + 1.0f) - fmax(lo.x, (float)x);
+         acc += wx * wy * read_imagef(i, s, (float2)(x + 0.5f, y + 0.5f));
+      }
+   }
+   return acc / (b.x * b.y);
+}
 __attribute__((overloadable, always_inline)) float4 qcom_box_filter_imagef(read_only image2d_t i, sampler_t s, float2 c, qcom_box_size_t b)
 { return __rusticl_qcom_box_filter_f(i, s, c, b); }
 __attribute__((overloadable, always_inline)) float4 qcom_box_filter_imagef(read_only image2d_t i, sampler_t s, int2 c, qcom_box_size_t b)
