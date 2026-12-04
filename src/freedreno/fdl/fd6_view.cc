@@ -313,9 +313,10 @@ fdl6_view_init(struct fdl6_view *view, const struct fdl_layout **layouts,
       view->descriptor[4] = base_addr[0];
       view->descriptor[5] = (base_addr[0] >> 32) | A6XX_TEX_MEMOBJ_5_DEPTH(depth);
       if (args->filter_width) {
+         /* the a6xx vendor driver leaves DILATION at 0 (captured) */
          view->descriptor[6] = A6XX_TEX_MEMOBJ_6_LOG2_PHASES(
                                   util_logbase2_ceil(args->filter_num_phases) / 2) |
-                               A6XX_TEX_MEMOBJ_6_DILATION(1);
+                               COND(CHIP >= A7XX, A6XX_TEX_MEMOBJ_6_DILATION(1));
       } else {
          view->descriptor[6] = A6XX_TEX_MEMOBJ_6_MIN_LOD_CLAMP(args->min_lod_clamp - args->base_miplevel);
       }

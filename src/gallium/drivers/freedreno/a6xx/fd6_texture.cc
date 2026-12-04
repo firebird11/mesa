@@ -542,6 +542,14 @@ fd6_sampler_view_update(struct fd_context *ctx,
                             FDL_CHROMA_LOCATION_COSITED_EVEN},
       };
 
+      if (cso->qcom_weight.width) {
+         args.filter_width = cso->qcom_weight.width;
+         args.filter_height = cso->qcom_weight.height;
+         args.filter_center_x = cso->qcom_weight.center_x;
+         args.filter_center_y = cso->qcom_weight.center_y;
+         args.filter_num_phases = MAX2(cso->qcom_weight.num_phases, 1);
+      }
+
       if (rsc->b.b.format == PIPE_FORMAT_R8_G8B8_420_UNORM) {
          args.chroma_offsets[0] = FDL_CHROMA_LOCATION_MIDPOINT;
          args.chroma_offsets[1] = FDL_CHROMA_LOCATION_MIDPOINT;

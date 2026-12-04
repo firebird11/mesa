@@ -529,6 +529,11 @@ struct pipe_sampler_view
       } buf;
       struct pipe_tex2d_from_buf tex2d_from_buf; /**< used in cl extension cl_khr_image2d_from_buffer */
    } u;
+   /** Qualcomm weight image view (cl_qcom_accelerated_image_ops convolve);
+    * width == 0: a normal texture view */
+   struct {
+      uint8_t width, height, center_x, center_y, num_phases;
+   } qcom_weight;
 };
 
 
