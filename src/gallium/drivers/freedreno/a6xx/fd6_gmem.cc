@@ -412,7 +412,10 @@ emit_lrz_clears(struct fd_batch *batch)
          fd6_set_rb_dbg_eco_mode<CHIP>(ctx, cs, true);
       }
 
-      if (CHIP == A6XX && zsbuf->lrz_fc_valid) {
+      /* per subpass: a later clear in the batch may have changed the
+       * resource's fast-clear state since this subpass was cleared
+       */
+      if (CHIP == A6XX && subpass->lrz_fc) {
          /* LRZ_CLEAR with FC_ENABLE resets the fast-clear buffer */
          emit_lrz<CHIP>(cs, batch, subpass);
          fd_pkt4(cs, 1)

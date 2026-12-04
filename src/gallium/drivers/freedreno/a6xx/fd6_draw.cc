@@ -694,6 +694,7 @@ fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
                             (depth == 0.0 || depth == 1.0);
       zsbuf->lrz_fc_direction = depth == 0.0 ? FD_LRZ_GREATER : FD_LRZ_LESS;
       subpass->clear_depth = depth;
+      subpass->lrz_fc = zsbuf->lrz_fc_valid;
       subpass->fast_cleared |= FD_BUFFER_LRZ;
 
       STATIC_ASSERT((FD_BUFFER_LRZ & FD_BUFFER_ALL) == 0);
