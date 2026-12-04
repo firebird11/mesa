@@ -400,6 +400,14 @@ fd6_launch_grid(struct fd_context *ctx, const struct pipe_grid_info *info) in_dt
 
    fd_cs cs(ctx->batch->draw);
 
+   /* global buffers are only reached by address: attach them so the submit
+    * knows about them (residency, cache maintenance of imported buffers)
+    */
+   util_dynarray_foreach (&ctx->global_bindings, struct pipe_resource *, res) {
+      if (*res)
+         cs.attach_bo(fd_resource(*res)->bo);
+   }
+
    fd6_set_render_mode<CHIP>(cs, {RM6_COMPUTE});
 
    trace_start_compute(&ctx->batch->trace, cs, !!info->indirect, info->work_dim,

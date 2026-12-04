@@ -1,3 +1,7 @@
+#include <errno.h>
+#include <sys/ioctl.h>
+#include <linux/dma-buf.h>
+
 #include "kgsl_priv.h"
 #include "util/os_file.h"
 #include "util/os_mman.h"
@@ -34,10 +38,40 @@ kgsl_bo_madvise(struct fd_bo *bo, int willneed)
     return willneed;
 }
 
+/* Imported dma-bufs (camera ION buffers, dma-buf heaps) are usually
+ * CPU-cached and shared with CPU mappings, and the GPU is not IO-coherent:
+ * maintain the CPU caches like the vendor driver does.
+ */
+static void
+kgsl_bo_dmabuf_sync(struct fd_bo *bo, uint64_t flags)
+{
+    struct kgsl_bo *kgsl_bo = to_kgsl_bo(bo);
+    if (kgsl_bo->bo_type != KGSL_BO_IMPORT || kgsl_bo->import_fd < 0)
+        return;
+    struct dma_buf_sync sync = { .flags = flags };
+    while (ioctl(kgsl_bo->import_fd, DMA_BUF_IOCTL_SYNC, &sync) == -1 &&
+           (errno == EINTR || errno == EAGAIN))
+        ;
+}
+
+/* Before the GPU uses an imported buffer: write back CPU writes (clean),
+ * then drop the CPU's lines so later CPU reads see what the GPU wrote.
+ */
+void
+kgsl_bo_sync_for_gpu(struct fd_bo *bo)
+{
+    kgsl_bo_dmabuf_sync(bo, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW);
+    kgsl_bo_dmabuf_sync(bo, DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW);
+}
+
 static int
 kgsl_bo_cpu_prep(struct fd_bo *bo, struct fd_pipe *pipe, uint32_t op)
 {
-    /* only need to handle implicit sync here which is a NOP for KGSL */
+    /* implicit sync is a NOP for KGSL; CPU access to an imported buffer
+     * must not see stale cache lines
+     */
+    kgsl_bo_dmabuf_sync(bo, DMA_BUF_SYNC_START |
+                        ((op & FD_BO_PREP_WRITE) ? DMA_BUF_SYNC_RW : DMA_BUF_SYNC_READ));
     return 0;
 }
 

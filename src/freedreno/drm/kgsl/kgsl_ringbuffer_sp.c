@@ -35,6 +35,10 @@ flush_submit_list(struct list_head *submit_list)
     foreach_submit (submit, submit_list) {
         assert(submit->pipe == &kgsl_pipe->base);
         nr_cmds += to_fd_ringbuffer_sp(submit->primary)->u.nr_cmds;
+
+        struct fd_submit_sp *sp = to_fd_submit_sp(submit);
+        for (unsigned i = 0; i < sp->nr_bos; i++)
+            kgsl_bo_sync_for_gpu(sp->bos[i]);
     }
 
     struct kgsl_command_object cmds[nr_cmds];
