@@ -762,6 +762,7 @@ fn compile_nir_to_args(
     mut nir: NirShader,
     args: &[spirv::SPIRVKernelArg],
     lib_clc: &NirShader,
+    fast_math: bool,
 ) -> Result<(Vec<KernelArg>, NirShader), &'static CStr> {
     nir_pass!(nir, nir_scale_fdiv);
     nir.structurize();
@@ -793,6 +794,9 @@ fn compile_nir_to_args(
     // inlined (otherwise the helpers' software bodies run).
     if !Platform::dbg().qcom_sw_image_ops {
         nir_pass!(nir, rusticl_lower_qcom_image_ops);
+    }
+    if fast_math {
+        nir_pass!(nir, rusticl_lower_fast_trig);
     }
     nir.inline(lib_clc);
     nir = nir
@@ -1402,7 +1406,7 @@ pub(super) fn convert_spirv_to_nir(
                 nir.print();
             }
 
-            let (mut args, nir) = compile_nir_to_args(dev, nir, args, &dev.lib_clc)?;
+            let (mut args, nir) = compile_nir_to_args(dev, nir, args, &dev.lib_clc, build.fast_math())?;
             let (default_build, optimized) = compile_nir_remaining(dev, nir, &args, name);
 
             for build in [Some(&default_build), optimized.as_ref()].into_iter() {

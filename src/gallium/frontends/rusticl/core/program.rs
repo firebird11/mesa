@@ -235,6 +235,7 @@ impl DeviceProgramBuild {
             let mut bin = spirv.to_bin().to_vec();
             bin.extend_from_slice(libclc.source_hash());
             bin.extend_from_slice(name.to_bytes());
+            bin.push(self.fast_math().into());
 
             Some(cache.gen_key(&bin))
         } else {
@@ -244,6 +245,13 @@ impl DeviceProgramBuild {
 
     pub fn kernel_info(&self, kernel_name: &CStr) -> Option<&clc_kernel_info> {
         self.spirv.as_ref()?.kernel_info(kernel_name)
+    }
+
+    /// Built with options that relax the built-in math precision requirements.
+    pub fn fast_math(&self) -> bool {
+        self.options.raw_string.to_bytes().split(|c| c.is_ascii_whitespace()).any(|t| {
+            t == b"-cl-fast-relaxed-math" || t == b"-cl-unsafe-math-optimizations"
+        })
     }
 
     pub fn to_nir(&self, kernel: &CStr, device: &Device) -> Result<NirShader, &'static CStr> {

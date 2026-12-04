@@ -23,4 +23,5 @@ bool rusticl_lower_inputs(nir_shader *nir);
 bool rusticl_insert_libclc_config(nir_shader *nir);
 bool rusticl_lower_qcom_image_ops(nir_shader *nir);
 bool rusticl_sink_global_loads(nir_shader *nir);
+bool rusticl_lower_fast_trig(nir_shader *nir);
 uint32_t rusticl_lower_constant_args(nir_shader *nir, const uint32_t *locs, unsigned count, unsigned first_ubo, unsigned window);

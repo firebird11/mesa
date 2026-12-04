@@ -525,3 +525,50 @@ rusticl_sink_global_loads(nir_shader *nir)
 
    return nir_progress(progress, impl, nir_metadata_control_flow);
 }
+
+static bool
+lower_fast_trig_call(nir_builder *b, nir_instr *instr, void *_)
+{
+   if (instr->type != nir_instr_type_call)
+      return false;
+   nir_call_instr *call = nir_instr_as_call(instr);
+   const char *name = call->callee->name;
+   if (!name || call->num_params != 2)
+      return false;
+
+   static const char *const names[] = {
+      "_Z3sinf", "_Z3sinDv2_f", "_Z3sinDv3_f", "_Z3sinDv4_f", "_Z3sinDv8_f", "_Z3sinDv16_f",
+      "_Z3cosf", "_Z3cosDv2_f", "_Z3cosDv3_f", "_Z3cosDv4_f", "_Z3cosDv8_f", "_Z3cosDv16_f",
+   };
+   int found = -1;
+   for (unsigned i = 0; i < ARRAY_SIZE(names); i++) {
+      if (!strcmp(name, names[i]))
+         found = i;
+   }
+   if (found < 0)
+      return false;
+
+   nir_def *x = call->params[1].ssa;
+   if (x->bit_size != 32)
+      return false;
+
+   b->cursor = nir_before_instr(instr);
+   nir_def *res = found < 6 ? nir_fsin(b, x) : nir_fcos(b, x);
+   const struct glsl_type *type = x->num_components == 1 ?
+      glsl_float_type() : glsl_vector_type(GLSL_TYPE_FLOAT, x->num_components);
+   nir_deref_instr *ret =
+      nir_build_deref_cast(b, call->params[0].ssa, nir_var_function_temp, type, 0);
+   nir_store_deref(b, ret, res, nir_component_mask(x->num_components));
+   nir_instr_remove(instr);
+   return true;
+}
+
+/* -cl-fast-relaxed-math / -cl-unsafe-math-optimizations only require sin and cos to be within
+ * 2^-11 absolute error on [-pi, pi]; the a6xx SIN/COS instructions are within ~1.4e-7 even for
+ * |x| up to 1e5, while libclc's full-precision versions cost hundreds of instructions. Must run
+ * before libclc gets inlined. */
+bool
+rusticl_lower_fast_trig(nir_shader *nir)
+{
+   return nir_shader_instructions_pass(nir, lower_fast_trig_call, nir_metadata_none, NULL);
+}
