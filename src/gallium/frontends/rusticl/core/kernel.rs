@@ -1390,6 +1390,7 @@ struct KernelExecBuilder<'a> {
     resources: Vec<&'a PipeResource>,
     resource_offsets: Vec<usize>,
     workgroup_id_offset_loc: Option<usize>,
+    global_offset_loc: Option<usize>,
 }
 
 impl<'a> KernelExecBuilder<'a> {
@@ -1400,6 +1401,7 @@ impl<'a> KernelExecBuilder<'a> {
             resources: Vec::with_capacity(num_globals),
             resource_offsets: Vec::with_capacity(num_globals),
             workgroup_id_offset_loc: None,
+            global_offset_loc: None,
         }
     }
 
@@ -1463,6 +1465,20 @@ impl<'a> KernelExecBuilder<'a> {
     /// offsets for use with `set_workgroup_id_offset`.
     fn mark_workgroup_id_offset(&mut self) {
         self.workgroup_id_offset_loc = Some(self.input.len());
+    }
+
+    /// Marks the current position as the location of the global work offsets (see
+    /// `set_global_offset`).
+    fn mark_global_offset(&mut self) {
+        self.global_offset_loc = Some(self.input.len());
+    }
+
+    /// Overwrites the global work offsets, used for the regions of a non-uniform NDRange.
+    fn set_global_offset(&mut self, offset: [usize; 3]) {
+        let saved = self.workgroup_id_offset_loc;
+        self.workgroup_id_offset_loc = self.global_offset_loc;
+        self.set_workgroup_id_offset(offset);
+        self.workgroup_id_offset_loc = saved;
     }
 
     /// Sets the workgroup id offsets within the kernel input buffer to the provided values.
@@ -1802,12 +1818,51 @@ impl Kernel {
 
         let api_grid = grid;
 
-        self.optimize_local_size(dev, work_dim, &mut grid, &mut block);
+        // Non-uniform NDRange (OpenCL 2.0): a full-size block region plus remainder regions per
+        // dimension, each launched with its own block size. A remainder region gets base
+        // workgroup id n (so get_group_id is right) and a global offset making
+        // (n * rem + local + offset) equal n * lws + local + the API offset.
+        // shortcut: get_global_offset() is off by n * (lws - rem) inside remainder groups.
+        let non_uniform = !block.contains(&0)
+            && (0..3).any(|i| api_grid[i] % block[i] as usize != 0);
+        let mut regions: Vec<([u32; 3], [usize; 3], [usize; 3], [usize; 3])> = Vec::new();
+        if non_uniform {
+            let mut parts: [Vec<(u32, usize, usize, usize)>; 3] = Default::default();
+            for i in 0..3 {
+                let (l, g) = (block[i] as usize, api_grid[i]);
+                let (n, r) = (g / l, g % l);
+                if n > 0 {
+                    parts[i].push((l as u32, n, 0, offsets[i]));
+                }
+                if r > 0 {
+                    parts[i].push((r as u32, 1, n, offsets[i] + n * (l - r)));
+                }
+            }
+            for z in &parts[2] {
+                for y in &parts[1] {
+                    for x in &parts[0] {
+                        regions.push((
+                            [x.0, y.0, z.0],
+                            [x.1, y.1, z.1],
+                            [x.2, y.2, z.2],
+                            [x.3, y.3, z.3],
+                        ));
+                    }
+                }
+            }
+            for i in 0..3 {
+                grid[i] = api_grid[i].div_ceil(block[i] as usize);
+            }
+        } else {
+            self.optimize_local_size(dev, work_dim, &mut grid, &mut block);
+            regions.push((block, grid, [0; 3], offsets));
+        }
 
         Ok(Box::new(move |cl_ctx, ctx| {
             let hw_max_grid = ctx.dev.max_grid_size();
 
             let variant = if offsets == [0; 3]
+                && !non_uniform
                 && grid[0] <= hw_max_grid[0]
                 && grid[1] <= hw_max_grid[1]
                 && grid[2] <= hw_max_grid[2]
@@ -1983,6 +2038,7 @@ impl Kernel {
                         exec_builder.add_global(res, 0);
                     }
                     CompiledKernelArgType::GlobalWorkOffsets => {
+                        exec_builder.mark_global_offset();
                         exec_builder.add_sysval(&offsets);
                     }
                     CompiledKernelArgType::WorkGroupOffsets => {
@@ -2073,11 +2129,18 @@ impl Kernel {
 
             ctx.memory_barrier(read_barriers);
 
+            for &(block, grid, wg_base, global_offset) in &regions {
+            if non_uniform {
+                exec_builder.set_global_offset(global_offset);
+            }
             for z in 0..grid[2].div_ceil(hw_max_grid[2]) {
                 for y in 0..grid[1].div_ceil(hw_max_grid[1]) {
                     for x in 0..grid[0].div_ceil(hw_max_grid[0]) {
-                        let this_offsets =
-                            [x * hw_max_grid[0], y * hw_max_grid[1], z * hw_max_grid[2]];
+                        let this_offsets = [
+                            wg_base[0] + x * hw_max_grid[0],
+                            wg_base[1] + y * hw_max_grid[1],
+                            wg_base[2] + z * hw_max_grid[2],
+                        ];
 
                         // Each iteration we need to update the kernel side workgroup id offsets.
                         exec_builder.set_workgroup_id_offset(this_offsets);
@@ -2102,6 +2165,7 @@ impl Kernel {
                         }
                     }
                 }
+            }
             }
 
             ctx.memory_barrier(write_barriers);

@@ -762,7 +762,9 @@ fn enqueue_ndrange_kernel(
         // CL_INVALID_WORK_GROUP_SIZE if the work-group size must be uniform and the
         // local_work_size is not NULL, [...] if the global_work_size is not evenly divisible by
         // the local_work_size.
-        if lws != 0 && gws % lws != 0 {
+        // Android: non-uniform work-groups as on the vendor driver (camera kernels rely on them,
+        // e.g. Altek CFR Binnig 1000x750 with 32x32), see Kernel::launch_with_args.
+        if lws != 0 && gws % lws != 0 && !cfg!(target_os = "android") {
             return Err(CL_INVALID_WORK_GROUP_SIZE);
         }
 
