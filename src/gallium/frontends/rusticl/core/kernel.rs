@@ -1993,6 +1993,7 @@ impl Kernel {
                     && matches!(v, Some(KernelArgValue::Image(i)) if {
                         let i = &image_arcs[&(i.as_ptr() as usize)];
                         i.qcom_weight.get().is_none()
+                            && i.qcom_p010.get().is_none()
                             && i.image_format.image_channel_data_type != CL_UNORM_INT8
                     })
             });
@@ -2127,7 +2128,15 @@ impl Kernel {
                                 formats.resize(arg.offset, 0);
                                 orders.resize(arg.offset, 0);
 
-                                formats.push(image.image_format.image_channel_data_type as u16);
+                                // CL_QCOM_UNORM_INT10: P010 planes sampled through their 10-bit view
+                                let dtype = if api_arg.kind == KernelArgType::Texture
+                                    && image.qcom_p010.get().is_some()
+                                {
+                                    0x415D
+                                } else {
+                                    image.image_format.image_channel_data_type
+                                };
+                                formats.push(dtype as u16);
                                 orders.push(image.image_format.image_channel_order as u16);
                             }
                             KernelArgValue::LocalMem(size) => {

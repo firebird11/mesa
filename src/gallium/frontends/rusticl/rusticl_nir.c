@@ -218,10 +218,10 @@ rusticl_insert_libclc_config(nir_shader *shader)
  * the matching texture op before functions get inlined. The helpers take
  * (return pointer, image, sampler, vec2 coord, vec2 size).
  *
- * The texture-unit ops match the vendor driver only on 8-bit UNORM images: on
- * 16-bit formats the a6xx op returns garbage (the vendor's too, for UNORM16; its
- * camera P010 planes use a format we don't have). So the op is guarded by the
- * image's data type and other images keep the call, i.e. the software body.
+ * The texture-unit ops match the vendor driver only on 8-bit UNORM images and on
+ * P010 planes (sampled as FMT6_P010_Y/UV, reported as CL_QCOM_UNORM_INT10): on
+ * UNORM16 the a6xx op returns garbage (the vendor's too). So the op is guarded by
+ * the image's data type and other images keep the call, i.e. the software body.
  * Done here rather than in the CL source so kernels rebuilt from older cached
  * SPIR-V get the guard too.
  */
@@ -251,9 +251,11 @@ lower_qcom_image_op(nir_builder *b, nir_instr *instr, void *data)
       nir_build_deref_cast(b, call->params[2].ssa, nir_var_uniform,
                            glsl_bare_sampler_type(), 0);
 
-   /* image_deref_format is lowered to (CL data type - CL_SNORM_INT8) */
+   /* image_deref_format is lowered to (CL data type - CL_SNORM_INT8); hardware for 8-bit UNORM and
+    * CL_QCOM_UNORM_INT10 (P010 planes, sampled as FMT6_P010_Y/UV) */
    nir_def *fmt = nir_image_deref_format(b, 32, &img->def);
-   nir_push_if(b, nir_ieq_imm(b, fmt, CL_UNORM_INT8 - CL_SNORM_INT8));
+   nir_push_if(b, nir_ior(b, nir_ieq_imm(b, fmt, CL_UNORM_INT8 - CL_SNORM_INT8),
+                          nir_ieq_imm(b, fmt, 0x415D /* CL_QCOM_UNORM_INT10 */ - CL_SNORM_INT8)));
 
    nir_tex_instr *tex = nir_tex_instr_create(b->shader, 4);
    tex->sampler_dim = GLSL_SAMPLER_DIM_2D;

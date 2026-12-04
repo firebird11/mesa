@@ -1060,8 +1060,8 @@ fn create_nv12_qcom(
     } else {
         nv12
     };
-    // shortcut: P010 samples (10 bits in the top of 16) are read as UNORM16: raw/65535 instead of
-    // the vendor's (raw >> 6)/1023, at most one 10-bit step off. Use a 10-bit view if that matters.
+    // P010 planes are R16/RG16 resources; sampling goes through a 10-bit view (FMT6_P010_Y/UV, as
+    // the vendor), which reads (raw >> 6)/1023 and takes the texture-unit QCOM ops (see qcom_p010).
     let plane_format = cl_image_format {
         image_channel_order: if uv { CL_RG } else { CL_R },
         image_channel_data_type: if p010 { CL_UNORM_INT16 } else { CL_UNORM_INT8 },
@@ -1085,6 +1085,16 @@ fn create_nv12_qcom(
     if uv {
         // the plane image holds its own reference to the UV sub-buffer
         Buffer::release(store)?;
+    }
+    if p010 {
+        if let Ok(mem) = res {
+            let view = if uv {
+                mesa_rust_gen::pipe_format::PIPE_FORMAT_X6R10X6G10_UNORM
+            } else {
+                mesa_rust_gen::pipe_format::PIPE_FORMAT_X6R10_UNORM
+            };
+            let _ = Image::ref_from_raw(mem)?.qcom_p010.set(view);
+        }
     }
     res
 }

@@ -657,6 +657,9 @@ pub struct Image {
     /// Software-layout copy of a texture-unit weight image, bound instead when the launch's images
     /// are not 8-bit UNORM (the software convolve runs then, see core/qcom.rs).
     pub qcom_weight_sw: OnceLock<Arc<Image>>,
+    /// QCOM P010 plane: format of its texture view (X6R10 / X6R10X6G10 = FMT6_P010_Y / _UV); kernels
+    /// see its data type as CL_QCOM_UNORM_INT10.
+    pub qcom_p010: OnceLock<pipe_format>,
 }
 
 impl Deref for Buffer {
@@ -1084,6 +1087,7 @@ impl MemBase {
             maps: Mutex::new(TrackedPointers::new()),
             qcom_weight: OnceLock::new(),
             qcom_weight_sw: OnceLock::new(),
+                qcom_p010: OnceLock::new(),
         }))
     }
 
@@ -1212,6 +1216,7 @@ impl MemBase {
                 maps: Mutex::new(TrackedPointers::new()),
                 qcom_weight: OnceLock::new(),
                 qcom_weight_sw: OnceLock::new(),
+                qcom_p010: OnceLock::new(),
             })
             .into_cl()
         })
@@ -2280,7 +2285,7 @@ impl Image {
         let mut template = if let Some(Mem::Buffer(parent)) = self.parent() {
             if self.mem_type == CL_MEM_OBJECT_IMAGE2D {
                 res.pipe_sampler_view_template_2d_buffer(
-                    self.pipe_format,
+                    self.qcom_p010.get().copied().unwrap_or(self.pipe_format),
                     &self.buffer_2d_info()?,
                     parent.offset() as u32 / self.image_format.pixel_size().unwrap() as u32,
                 )
