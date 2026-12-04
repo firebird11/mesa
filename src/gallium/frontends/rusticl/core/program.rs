@@ -7,6 +7,7 @@ use crate::core::context::*;
 use crate::core::device::*;
 use crate::core::kernel::*;
 use crate::core::platform::Platform;
+use crate::core::qcom::QcomProgram;
 use crate::core::version::CLVersion;
 use crate::impl_cl_type_trait;
 
@@ -103,6 +104,8 @@ pub struct ProgramBuild {
     pub kernel_info: HashMap<CString, Arc<KernelInfo>>,
     spec_constants: HashMap<u32, clc_spirv_const_value>,
     kernels: Vec<CString>,
+    /// Set for programs created from a Qualcomm Adreno binary (the source is a stub).
+    qcom: Option<Arc<QcomProgram>>,
 }
 
 impl ProgramBuild {
@@ -143,7 +146,10 @@ impl ProgramBuild {
                     continue;
                 }
 
-                let build_result = match convert_spirv_to_nir(build, kernel_name, &args, dev) {
+                let native = self.qcom.as_deref().and_then(|q| {
+                    kernel_name.to_str().ok().and_then(|n| q.kernel(n)).map(|k| (q, k))
+                });
+                let build_result = match convert_spirv_to_nir(build, kernel_name, &args, dev, native) {
                     Ok(build_result) => build_result,
                     Err(err) => {
                         build.status = CL_BUILD_ERROR;
@@ -507,11 +513,32 @@ impl Program {
                 spec_constants: HashMap::new(),
                 kernels: Vec::new(),
                 kernel_info: HashMap::new(),
+                qcom: None,
             }),
             devs: context.devs.to_vec(),
             context: context,
             src: ProgramSourceType::Src(src),
         })
+    }
+
+    /// A Qualcomm Adreno program binary: build a stub with the same kernels and run their
+    /// native ISA (see [`crate::core::qcom`]).
+    pub fn from_qcom_bin(context: Arc<Context>, bin: &[u8]) -> Option<Arc<Program>> {
+        let qcom = QcomProgram::parse(bin)?;
+        let src = qcom.stub_source();
+        Some(Arc::new(Self {
+            base: CLObjectBase::new(RusticlTypes::Program),
+            build: Mutex::new(ProgramBuild {
+                builds_by_device: Self::create_default_builds(&context.devs),
+                spec_constants: HashMap::new(),
+                kernels: Vec::new(),
+                kernel_info: HashMap::new(),
+                qcom: Some(Arc::new(qcom)),
+            }),
+            devs: context.devs.to_vec(),
+            context: context,
+            src: ProgramSourceType::Src(src),
+        }))
     }
 
     fn spirv_from_bin_for_dev(
@@ -612,6 +639,7 @@ impl Program {
             spec_constants: HashMap::new(),
             kernels: Vec::new(),
             kernel_info: HashMap::new(),
+            qcom: None,
         };
         build.rebuild_kernels(&devs, false);
 
@@ -640,6 +668,7 @@ impl Program {
                 spec_constants: HashMap::new(),
                 kernels: Vec::new(),
                 kernel_info: HashMap::new(),
+                qcom: None,
             }),
         })
     }
@@ -954,6 +983,7 @@ impl Program {
             spec_constants: HashMap::new(),
             kernels: Vec::new(),
             kernel_info: HashMap::new(),
+            qcom: None,
         };
 
         let program = Arc::new(Self {

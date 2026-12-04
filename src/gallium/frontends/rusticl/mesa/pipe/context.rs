@@ -349,6 +349,16 @@ impl PipeContext {
         unsafe { self.pipe.as_ref().texture_unmap.unwrap()(self.pipe.as_ptr(), tx) };
     }
 
+    /// Compute state from native Qualcomm Adreno ISA (see p_qcom_native.h).
+    pub fn create_compute_state_native(&self, native: &pipe_qcom_native_cs) -> *mut c_void {
+        let state = pipe_compute_state {
+            ir_type: pipe_shader_ir::PIPE_SHADER_IR_NATIVE_QCOM,
+            prog: ptr::from_ref(native).cast(),
+            static_shared_mem: 0,
+        };
+        unsafe { self.pipe.as_ref().create_compute_state.unwrap()(self.pipe.as_ptr(), &state) }
+    }
+
     pub fn create_compute_state(&self, nir: &NirShader, static_local_mem: u32) -> *mut c_void {
         let state = pipe_compute_state {
             ir_type: pipe_shader_ir::PIPE_SHADER_IR_NIR,

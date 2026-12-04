@@ -7,6 +7,7 @@ use crate::core::event::*;
 use crate::core::memory::*;
 use crate::core::platform::*;
 use crate::core::program::*;
+use crate::core::qcom::*;
 use crate::impl_cl_type_trait;
 
 use mesa_rust::compiler::clc::*;
@@ -386,6 +387,18 @@ impl SharedCSOWrapper {
         }
     }
 
+    /// # Safety
+    ///
+    /// Same requirements as [`SharedCSOWrapper::new`].
+    unsafe fn new_native(dev: &'static Device, native: &pipe_qcom_native_cs) -> Self {
+        let cso_ptr = dev.helper_ctx().create_compute_state_native(native);
+
+        Self {
+            cso_ptr: cso_ptr,
+            dev: dev,
+        }
+    }
+
     fn get_cso_info(&self) -> pipe_compute_state_object_info {
         self.dev.helper_ctx().compute_state_info(self.cso_ptr)
     }
@@ -506,12 +519,50 @@ unsafe impl Send for NirKernelBuild {}
 unsafe impl Sync for NirKernelBuild {}
 
 impl NirKernelBuild {
-    fn new(dev: &'static Device, mut out: CompilationResult) -> Self {
+    fn new(dev: &'static Device, mut out: CompilationResult, native: NativeKernel) -> Self {
         let cb = Self::create_nir_constant_buffer(dev, &out.nir);
         let shared_size = out.nir.shared_size() as u64;
         let printf_info = out.nir.take_printf_info();
 
-        let nir_or_cso = if dev.shareable_shaders() {
+        let nir_or_cso = if let Some((prog, kernel)) = native {
+            // Precompiled Qualcomm kernel: the stub only provides the argument layout.
+            let args: Vec<_> = kernel
+                .args
+                .iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    let live = out.compiled_args.iter().find(|c| {
+                        c.kind == CompiledKernelArgType::APIArg(i) && !c.dead
+                    });
+                    pipe_qcom_native_arg {
+                        input_offset: live.map_or(0, |c| c.offset as u32),
+                        size: if live.is_some() { a.size } else { 0 },
+                        const_dword: a.const_dword,
+                        kind: match a.kind {
+                            QcomArgKind::Scalar => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_SCALAR as u32,
+                            QcomArgKind::Global => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_GLOBAL as u32,
+                            QcomArgKind::Struct => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_STRUCT as u32,
+                        },
+                    }
+                })
+                .collect();
+            let native = pipe_qcom_native_cs {
+                magic: PIPE_QCOM_NATIVE_MAGIC,
+                isa: kernel.isa.as_ptr(),
+                isa_instrs: kernel.isa.len() as u32,
+                wgid_regid: prog.wgid_regid,
+                wgsize_regid: prog.wgsize_regid,
+                wgoffset_regid: prog.wgoffset_regid,
+                localid_regid: prog.localid_regid,
+                num_lits: prog.lits.len() as u32,
+                lits: prog.lits.as_ptr(),
+                num_args: args.len() as u32,
+                args: args.as_ptr(),
+                input_size: out.input_size,
+            };
+            // SAFETY: the driver copies what it needs; same sharing rules as NIR CSOs.
+            KernelDevStateVariant::Cso(unsafe { SharedCSOWrapper::new_native(dev, &native) })
+        } else if dev.shareable_shaders() {
             // SAFETY: The device supports shareable shaders, upholding the
             // safety requirements of `SharedCSOWrapper`.
             let cso = unsafe { SharedCSOWrapper::new(dev, &out.nir) };
@@ -1173,7 +1224,10 @@ impl SPIRVToNirResult {
         args: Vec<KernelArg>,
         default_build: CompilationResult,
         optimized: Option<CompilationResult>,
+        native: NativeKernel,
     ) -> Self {
+        // native kernels have one fixed build
+        let optimized = if native.is_some() { None } else { optimized };
         // TODO: we _should_ be able to parse them out of the SPIR-V, but clc doesn't handle
         //       indirections yet.
         let nir = &default_build.nir;
@@ -1181,8 +1235,8 @@ impl SPIRVToNirResult {
         let subgroup_size = nir.subgroup_size();
         let num_subgroups = nir.num_subgroups();
 
-        let default_build = NirKernelBuild::new(dev, default_build);
-        let optimized = optimized.map(|opt| NirKernelBuild::new(dev, opt));
+        let default_build = NirKernelBuild::new(dev, default_build, native);
+        let optimized = optimized.map(|opt| NirKernelBuild::new(dev, opt, None));
 
         let kernel_info = KernelInfo {
             args: args,
@@ -1199,7 +1253,12 @@ impl SPIRVToNirResult {
         }
     }
 
-    fn deserialize(bin: &[u8], d: &'static Device, kernel_info: &clc_kernel_info) -> Option<Self> {
+    fn deserialize(
+        bin: &[u8],
+        d: &'static Device,
+        kernel_info: &clc_kernel_info,
+        native: NativeKernel,
+    ) -> Option<Self> {
         let mut reader = blob_reader::default();
         unsafe {
             blob_reader_init(&mut reader, bin.as_ptr().cast(), bin.len());
@@ -1217,7 +1276,7 @@ impl SPIRVToNirResult {
         reader
             .overrun
             .not()
-            .then(|| SPIRVToNirResult::new(d, kernel_info, args, default_build, optimized))
+            .then(|| SPIRVToNirResult::new(d, kernel_info, args, default_build, optimized, native))
     }
 
     // we can't use Self here as the nir shader might be compiled to a cso already and we can't
@@ -1242,11 +1301,15 @@ impl SPIRVToNirResult {
     }
 }
 
+/// A precompiled Qualcomm kernel backing a stub kernel, see [`crate::core::qcom`].
+pub(super) type NativeKernel<'a> = Option<(&'a QcomProgram, &'a QcomKernel)>;
+
 pub(super) fn convert_spirv_to_nir(
     build: &DeviceProgramBuild,
     name: &CStr,
     args: &[spirv::SPIRVKernelArg],
     dev: &'static Device,
+    native: NativeKernel,
 ) -> Result<SPIRVToNirResult, &'static CStr> {
     let cache = dev.screen().shader_cache();
     let key = build.hash_key(cache.as_ref(), name, &dev.lib_clc);
@@ -1255,7 +1318,7 @@ pub(super) fn convert_spirv_to_nir(
     match cache
         .as_ref()
         .and_then(|cache| cache.get(&mut key?))
-        .and_then(|entry| SPIRVToNirResult::deserialize(&entry, dev, spirv_info))
+        .and_then(|entry| SPIRVToNirResult::deserialize(&entry, dev, spirv_info, native))
     {
         Some(entry) => Ok(entry),
         None => {
@@ -1298,6 +1361,7 @@ pub(super) fn convert_spirv_to_nir(
                 args,
                 default_build,
                 optimized,
+                native,
             ))
         }
     }

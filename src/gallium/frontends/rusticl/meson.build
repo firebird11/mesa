@@ -59,6 +59,7 @@ rusticl_files = files(
   'core/meta.rs',
   'core/platform.rs',
   'core/program.rs',
+  'core/qcom.rs',
   'core/queue.rs',
   'core/semaphore.rs',
   'core/util.rs',
@@ -317,6 +318,7 @@ rusticl_mesa_bindings = rust.bindgen(
 
     # gallium
     '--allowlist-function',     'pipe_.*',
+    '--allowlist-type',         'pipe_qcom_native_.*',
     '--allowlist-var',          'PIPE_.*',
     '--allowlist-type',         'pipe_endian',
     '--bitfield-enum',          'pipe_map_flags',

@@ -254,6 +254,14 @@ fn create_program_with_binary(
         }
     }
 
+    // Precompiled Qualcomm Adreno kernels shipped by closed camera libraries.
+    if let Some(prog) = bins.first().and_then(|b| Program::from_qcom_bin(c.clone(), b)) {
+        if let Some(binary_status) = &mut binary_status {
+            binary_status.fill(CL_SUCCESS as cl_int);
+        }
+        return Ok(prog.into_cl());
+    }
+
     let prog = match Program::from_bins(c, devs, &bins) {
         Ok(prog) => {
             if let Some(binary_status) = &mut binary_status {

@@ -11,6 +11,7 @@ pub mod memory;
 pub mod meta;
 pub mod platform;
 pub mod program;
+pub mod qcom;
 pub mod queue;
 pub mod semaphore;
 pub mod util;

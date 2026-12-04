@@ -1,0 +1,281 @@
+// Copyright 2026 raphael-6-12
+// SPDX-License-Identifier: MIT
+
+//! Qualcomm Adreno OpenCL program binaries.
+//!
+//! Some closed camera libraries ship only precompiled Adreno kernels. We parse the Qualcomm
+//! container, build an OpenCL C stub with the same kernel signatures (so argument handling and
+//! queries work as usual) and hand the original a6xx ISA to the driver as a native compute state
+//! (see `pipe/p_qcom_native.h`).
+//!
+//! Container layout (reverse engineered):
+//!  - a section table of 5-dword records `[type, offset, size, count, entsize]`, types in order
+//!    from 0; type 0xa is the ISA (8 bytes per instruction, kernels back to back in kernel order,
+//!    each ending with `end`), type 6 holds literal constants (`[value, 0, 0, 0, const_dword, ..]`,
+//!    entsize 0x28), type 0x25 holds `[?, wgid_regid, wgsize_regid, wgoffset_regid]`.
+//!  - per kernel: its name string, immediately followed by one record per argument: 0x90 bytes of
+//!    fields `[stride, index, 2, const_dword, size_bits, type_code, ..]` and then the argument's
+//!    name and type name concatenated (`pfInpImageXfloat*`), NUL padded up to `stride`.
+
+use mesa_rust_gen::*;
+
+use std::ffi::CString;
+use std::fmt::Write;
+
+const ARG_FIELDS: usize = 0x90;
+const ARG_BASE_DWORD: u32 = 80; // c20.x
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum QcomArgKind {
+    Scalar,
+    Global,
+    Struct,
+}
+
+pub struct QcomArg {
+    pub name: String,
+    pub type_name: String,
+    pub kind: QcomArgKind,
+    pub size: u32,
+    pub const_dword: u32,
+}
+
+pub struct QcomKernel {
+    pub name: String,
+    pub args: Vec<QcomArg>,
+    pub isa: Vec<u64>,
+}
+
+pub struct QcomProgram {
+    pub kernels: Vec<QcomKernel>,
+    pub lits: Vec<pipe_qcom_native_lit>,
+    pub wgid_regid: u32,
+    pub wgsize_regid: u32,
+    pub wgoffset_regid: u32,
+    pub localid_regid: u32,
+}
+
+fn rd(b: &[u8], off: usize) -> Option<u32> {
+    b.get(off..off + 4)
+        .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+}
+
+/// NUL-terminated printable string starting at `off`.
+fn cstr_at(b: &[u8], off: usize) -> Option<&str> {
+    let s = b.get(off..)?;
+    let end = s.iter().position(|&c| c == 0)?;
+    let s = std::str::from_utf8(&s[..end]).ok()?;
+    (!s.is_empty() && s.bytes().all(|c| c.is_ascii_graphic() || c == b' ')).then_some(s)
+}
+
+/// The printable string that ends (with NUL padding) right before `off`.
+fn cstr_before(b: &[u8], off: usize) -> Option<&str> {
+    let mut end = off;
+    while end > 0 && b[end - 1] == 0 {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && (b[start - 1].is_ascii_graphic() || b[start - 1] == b' ') {
+        start -= 1;
+    }
+    (start < end && off - end <= 4)
+        .then(|| std::str::from_utf8(&b[start..end]).ok())
+        .flatten()
+}
+
+const SCALARS: &[&str] = &[
+    "uchar", "char", "ushort", "short", "uint", "int", "ulong", "long", "float", "half", "double",
+];
+
+/// Splits `pfInpImageXfloat*` into (`pfInpImageX`, `float*`).
+fn split_name_type(s: &str, kind: QcomArgKind) -> Option<(String, String)> {
+    if kind == QcomArgKind::Struct {
+        let i = s.find("struct ")?;
+        return Some((s[..i].to_owned(), s[i..].to_owned()));
+    }
+    // longest matching base type wins (uint vs int, uchar vs char)
+    let mut best: Option<&str> = None;
+    for base in SCALARS {
+        for vec in ["", "2", "3", "4", "8", "16"] {
+            let t = format!("{base}{vec}{}", if kind == QcomArgKind::Global { "*" } else { "" });
+            if s.len() > t.len() && s.ends_with(&t) && best.is_none_or(|b| t.len() > b.len()) {
+                best = Some(&s[s.len() - t.len()..]);
+            }
+        }
+    }
+    let t = best?;
+    Some((s[..s.len() - t.len()].to_owned(), t.to_owned()))
+}
+
+impl QcomProgram {
+    pub fn parse(b: &[u8]) -> Option<Self> {
+        // section table: records [type, off, size, count, entsize] with types 0, 1, 2, ..
+        let words = b.len() / 4;
+        let start = (0..words.saturating_sub(11)).find(|&k| {
+            rd(b, k * 4) == Some(0)
+                && rd(b, (k + 5) * 4) == Some(1)
+                && rd(b, (k + 10) * 4) == Some(2)
+                && rd(b, (k + 1) * 4).is_some_and(|o| (o as usize) < b.len())
+        })?;
+        let mut secs = Vec::new();
+        let mut k = start;
+        while let (Some(t), Some(o), Some(sz), Some(cnt), Some(es)) = (
+            rd(b, k * 4),
+            rd(b, (k + 1) * 4),
+            rd(b, (k + 2) * 4),
+            rd(b, (k + 3) * 4),
+            rd(b, (k + 4) * 4),
+        ) {
+            if t as usize != secs.len() || o as usize > b.len() {
+                break;
+            }
+            secs.push((o as usize, sz as usize, cnt as usize, es as usize));
+            k += 5;
+        }
+
+        let &(isa_off, isa_size, _, isa_es) = secs.get(0xa)?;
+        if isa_es != 8 || isa_off + isa_size > b.len() || isa_size == 0 {
+            return None;
+        }
+        let instrs: Vec<u64> = b[isa_off..isa_off + isa_size]
+            .chunks_exact(8)
+            .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        const END: u64 = 0x0300_0000_0000_0000;
+
+        let mut lits = Vec::new();
+        if let Some(&(o, _, cnt, es)) = secs.get(6) {
+            for i in 0..cnt {
+                let r = o + i * es;
+                lits.push(pipe_qcom_native_lit {
+                    const_dword: rd(b, r + 16)?,
+                    value: rd(b, r)?,
+                });
+            }
+        }
+
+        let (wgid, wgsize, wgoffset) = match secs.get(0x25) {
+            Some(&(o, sz, ..)) if sz >= 16 => (rd(b, o + 4)?, rd(b, o + 8)?, rd(b, o + 12)?),
+            _ => (0xcf, 0xc0, 0xcc),
+        };
+
+        // argument records: fields [stride, index, 2, const_dword, bits, type, ..] + name string
+        let mut kernels: Vec<QcomKernel> = Vec::new();
+        let mut p = 0;
+        while p + ARG_FIELDS + 4 <= b.len() {
+            let (Some(stride), Some(idx), Some(two), Some(cdw), Some(bits), Some(code)) = (
+                rd(b, p),
+                rd(b, p + 4),
+                rd(b, p + 8),
+                rd(b, p + 12),
+                rd(b, p + 16),
+                rd(b, p + 20),
+            ) else {
+                break;
+            };
+            let s = stride as usize;
+            if two != 2
+                || !(ARG_FIELDS + 4..=ARG_FIELDS + 256).contains(&s)
+                || cdw != ARG_BASE_DWORD + 4 * idx
+            {
+                p += 4;
+                continue;
+            }
+            let Some(text) = cstr_at(b, p + ARG_FIELDS) else {
+                p += 4;
+                continue;
+            };
+            let kind = match code {
+                0xa => QcomArgKind::Global,
+                0xb => QcomArgKind::Struct,
+                0x1 | 0x5 => QcomArgKind::Scalar,
+                _ => return None, // images, samplers, local memory: not supported yet
+            };
+            if idx == 0 {
+                kernels.push(QcomKernel {
+                    name: cstr_before(b, p)?.to_owned(),
+                    args: Vec::new(),
+                    isa: Vec::new(),
+                });
+            }
+            let kern = kernels.last_mut()?;
+            if kern.args.len() != idx as usize {
+                return None;
+            }
+            let (name, type_name) = split_name_type(text, kind)?;
+            kern.args.push(QcomArg {
+                name: name,
+                type_name: type_name,
+                kind: kind,
+                size: bits / 8,
+                const_dword: cdw,
+            });
+            p += s;
+        }
+        if kernels.is_empty() {
+            return None;
+        }
+
+        // ISA: kernels back to back in kernel order, each ending with `end`
+        let mut at = 0;
+        for kern in &mut kernels {
+            let end = at + instrs[at..].iter().position(|&i| i == END)?;
+            kern.isa = instrs[at..=end].to_vec();
+            at = end + 1;
+        }
+
+        Some(Self {
+            kernels: kernels,
+            lits: lits,
+            wgid_regid: wgid,
+            wgsize_regid: wgsize,
+            wgoffset_regid: wgoffset,
+            localid_regid: 0,
+        })
+    }
+
+    pub fn kernel(&self, name: &str) -> Option<&QcomKernel> {
+        self.kernels.iter().find(|k| k.name == name)
+    }
+
+    /// OpenCL C with the same signatures. Every argument is used behind a condition that does
+    /// not hold at runtime, so the frontend lays all of them out in the kernel input.
+    pub fn stub_source(&self) -> CString {
+        let mut src = String::from("// rusticl: stub for a Qualcomm Adreno program binary\n");
+        let mut structs = Vec::new();
+        for k in &self.kernels {
+            for a in &k.args {
+                if a.kind == QcomArgKind::Struct && !structs.contains(&a.type_name) {
+                    let _ = writeln!(src, "{} {{ uchar b[{}]; }};", a.type_name, a.size.max(1));
+                    structs.push(a.type_name.clone());
+                }
+            }
+        }
+        for k in &self.kernels {
+            let params: Vec<String> = k
+                .args
+                .iter()
+                .map(|a| match a.kind {
+                    QcomArgKind::Global => format!("global {} {}", a.type_name, a.name),
+                    _ => format!("{} {}", a.type_name, a.name),
+                })
+                .collect();
+            let _ = writeln!(src, "kernel void {}({})\n{{", k.name, params.join(", "));
+            let _ = writeln!(src, "   if (get_global_size(0) == 0x7fffffffu) {{\n      ulong acc = 0;");
+            for a in &k.args {
+                let _ = match (a.kind, a.type_name.as_str()) {
+                    (QcomArgKind::Global, _) => writeln!(src, "      acc += (ulong){};", a.name),
+                    (QcomArgKind::Struct, _) => writeln!(src, "      acc += {}.b[0];", a.name),
+                    (_, "float") => writeln!(src, "      acc += as_uint({});", a.name),
+                    (_, "half") => writeln!(src, "      acc += as_ushort({});", a.name),
+                    _ => writeln!(src, "      acc += (ulong){};", a.name),
+                };
+            }
+            if let Some(g) = k.args.iter().find(|a| a.kind == QcomArgKind::Global) {
+                let _ = writeln!(src, "      *(global ulong *){} = acc;", g.name);
+            }
+            src.push_str("   }\n}\n");
+        }
+        CString::new(src).unwrap()
+    }
+}
