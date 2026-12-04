@@ -1661,6 +1661,35 @@ impl Kernel {
         // Make threads a multiple of subgroup_size
         threads = (threads + 1 - subgroup_size).next_multiple_of(subgroup_size);
 
+        // 2D/3D grids: square-ish POT blocks keep image/2D accesses local; filling dim 0 first
+        // gives 1D strips (Geekbench vertical blur 37.8 ms vs 21 ms with 32x32 on a640).
+        if work_dim >= 2 {
+            let mut sq = [1usize; 3];
+            let mut left = threads;
+            loop {
+                let mut grew = false;
+                for i in 0..work_dim {
+                    let n = sq[i] * 2;
+                    if left >= 2 && n <= dim_threads[i] && grid[i] % n == 0 {
+                        sq[i] = n;
+                        left /= 2;
+                        grew = true;
+                    }
+                }
+                if !grew {
+                    break;
+                }
+            }
+            let total: usize = sq.iter().take(work_dim).product();
+            if total >= subgroup_size && total % subgroup_size == 0 {
+                for i in 0..work_dim {
+                    block[i] = sq[i];
+                    grid[i] /= sq[i];
+                }
+                return;
+            }
+        }
+
         block.fill(1);
         Self::suggest_local_size_prescale(work_dim, grid, block, subgroup_size);
 
