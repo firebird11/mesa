@@ -141,6 +141,14 @@ impl PipeResourceOwned {
         self.as_ref().usage() == pipe_resource_usage::PIPE_USAGE_STAGING
     }
 
+    /// Marks a resource whose storage is shared with host memory at the same address (treated
+    /// like a user pointer resource: no migrations between host and device).
+    pub fn set_user(&mut self) {
+        unsafe {
+            self.pipe.as_mut().flags |= PIPE_RESOURCE_FLAG_RUSTICL_IS_USER;
+        }
+    }
+
     pub fn is_user(&self) -> bool {
         self.as_ref().flags & PIPE_RESOURCE_FLAG_RUSTICL_IS_USER != 0
     }

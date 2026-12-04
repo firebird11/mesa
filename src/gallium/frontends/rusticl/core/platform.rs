@@ -209,18 +209,29 @@ impl Platform {
 
         // Allocate 1/8 of the available VM. No specific reason for this limit. Might have to bump
         // this later, but it's probably fine as there is plenty of VM available.
-        let size = NonZeroU64::new((end.get() / 8).next_power_of_two())?;
+        let mut size = NonZeroU64::new((end.get() / 8).next_power_of_two())?;
+        let mut base = size;
         if start > size {
-            return None;
+            // The device only accepts addresses in a window high up (e.g. KGSL's SVM range):
+            // take the largest naturally aligned power-of-two block inside [start, end).
+            let half = (end.get() - start.get()) / 2;
+            if half == 0 {
+                return None;
+            }
+            size = NonZeroU64::new(1u64 << (63 - half.leading_zeros()))?;
+            base = NonZeroU64::new(start.get().next_multiple_of(size.get()))?;
+            if base.get() + size.get() > end.get() {
+                return None;
+            }
         }
 
         let mut allocs = Vec::new();
         for dev in devs {
-            allocs.push(dev.screen().alloc_vm(size, size)?);
+            allocs.push(dev.screen().alloc_vm(base, size)?);
         }
 
         Some(PlatformVM {
-            vm: Mutex::new(VM::new(size, size)),
+            vm: Mutex::new(VM::new(base, size)),
             _dev_allocs: allocs,
         })
     }

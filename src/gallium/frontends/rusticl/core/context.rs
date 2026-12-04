@@ -318,7 +318,7 @@ impl Context {
         };
 
         let ptr: *mut c_void = if let Some(vma) = &vma {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             fn os_flags() -> u32 {
                 // MAP_FIXED_NOREPLACE needs 4.17
                 MAP_FIXED_NOREPLACE | MAP_NORESERVE
@@ -329,7 +329,7 @@ impl Context {
                 MAP_FIXED | MAP_EXCL
             }
 
-            #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+            #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
             fn os_flags() -> u32 {
                 unreachable!("SVM supported only on Linux")
             }
@@ -385,7 +385,7 @@ impl Context {
                 )
             };
 
-            let res = res.ok_or(CL_OUT_OF_RESOURCES)?;
+            let mut res = res.ok_or(CL_OUT_OF_RESOURCES)?;
             if !dev.system_svm_supported() {
                 if Platform::dbg().memory {
                     eprintln!("assigning {address:x} to {res:?}");
@@ -393,6 +393,17 @@ impl Context {
 
                 if !dev.screen().resource_assign_vma(&res, address) {
                     return Err(CL_OUT_OF_RESOURCES);
+                }
+
+                // Some drivers (freedreno on KGSL) map the buffer at the SVM address itself, i.e.
+                // host and device share the storage: treat it like a user pointer resource so no
+                // copies between the two happen.
+                let shared = dev
+                    .helper_ctx()
+                    .map_buffer_unsynchronized(&res, 0, 1, RWFlags::RD)
+                    .is_some_and(|map| map.ptr() as u64 == address);
+                if shared {
+                    res.set_user();
                 }
             }
 
