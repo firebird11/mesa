@@ -218,7 +218,16 @@ lower_readonly_image_instr_tex(nir_builder *b, nir_tex_instr *tex,
    nir_deref_instr *deref = nir_src_as_deref(tex->src[deref_idx].src);
    if (options->per_variable) {
       assert(nir_deref_instr_get_variable(deref));
-      return replace_image_type_with_texture(deref);
+      bool progress = replace_image_type_with_texture(deref);
+
+      /* second texture (e.g. a Qualcomm weight image) */
+      int deref2_idx = nir_tex_instr_src_index(tex, nir_tex_src_texture_2_deref);
+      if (deref2_idx != -1) {
+         nir_deref_instr *deref2 = nir_src_as_deref(tex->src[deref2_idx].src);
+         if (nir_deref_instr_get_variable(deref2))
+            progress |= replace_image_type_with_texture(deref2);
+      }
+      return progress;
    }
 
    return false;

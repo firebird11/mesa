@@ -212,6 +212,26 @@ nir_lower_cl_images(nir_shader *shader, bool lower_image_derefs, bool lower_samp
             nir_tex_instr *tex = nir_instr_as_tex(instr);
             unsigned count = 0;
             for (unsigned i = 0; i < tex->num_srcs; i++) {
+               /* Second texture (Qualcomm weight/reference image) of a known
+                * variable: pass its slot as an immediate in backend1, there
+                * is no texture_2_index.
+                */
+               if (tex->src[i].src_type == nir_tex_src_texture_2_deref) {
+                  nir_deref_instr *deref = nir_src_as_deref(tex->src[i].src);
+                  /* var or cast of a var (instructions are walked in reverse, the
+                   * var deref is lowered later); driver_location is set above */
+                  nir_variable *var = nir_deref_instr_get_variable(deref);
+                  int loc = var ? (int)var->data.driver_location : -1;
+                  if (loc >= 0) {
+                     b.cursor = nir_before_instr(&tex->instr);
+                     tex->src[count].src_type = nir_tex_src_backend1;
+                     if (count != i)
+                        nir_instr_move_src(&tex->instr, &tex->src[count].src, &tex->src[i].src);
+                     nir_src_rewrite(&tex->src[count].src, nir_imm_int(&b, loc));
+                     count++;
+                     continue;
+                  }
+               }
                if (tex->src[i].src_type == nir_tex_src_texture_deref ||
                    tex->src[i].src_type == nir_tex_src_sampler_deref) {
                   nir_deref_instr *deref = nir_src_as_deref(tex->src[i].src);
