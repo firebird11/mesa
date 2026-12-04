@@ -1192,6 +1192,9 @@ fn compile_nir_variant(
     nir_pass!(nir, nir_opt_intrinsics);
 
     opt_nir(nir, dev, true);
+    if nir_pass!(nir, rusticl_sink_global_loads) {
+        opt_nir(nir, dev, true);
+    }
 
     if variant == NirKernelVariant::Optimized && nir_options.lower_uniforms_to_ubo {
         lower_constant_args(nir, compiled_args, args);

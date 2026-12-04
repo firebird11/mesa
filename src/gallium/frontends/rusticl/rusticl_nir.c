@@ -411,3 +411,117 @@ rusticl_lower_constant_args(nir_shader *nir, const uint32_t *locs,
    }
    return used;
 }
+
+/* True if instr may write memory or synchronize (anything a load must not move across). */
+static bool
+rusticl_instr_blocks_load_sink(nir_instr *instr)
+{
+   if (instr->type == nir_instr_type_call)
+      return true;
+   if (instr->type != nir_instr_type_intrinsic)
+      return false;
+   nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+   return !(nir_intrinsic_infos[intr->intrinsic].flags & NIR_INTRINSIC_CAN_ELIMINATE);
+}
+
+static bool
+rusticl_cf_blocks_load_sink(nir_cf_node *node)
+{
+   nir_foreach_block_in_cf_node (block, node) {
+      nir_foreach_instr (instr, block) {
+         if (rusticl_instr_blocks_load_sink(instr))
+            return true;
+      }
+   }
+   return false;
+}
+
+/* The ancestor of instr's block whose parent is `parent`, or NULL. */
+static nir_cf_node *
+rusticl_ancestor_in(nir_instr *instr, nir_cf_node *parent)
+{
+   nir_cf_node *node = &instr->block->cf_node;
+   while (node && node->parent != parent)
+      node = node->parent;
+   return node;
+}
+
+static bool
+rusticl_try_sink_load(nir_intrinsic_instr *load)
+{
+   nir_block *block = load->instr.block;
+   nir_cf_node *parent = block->cf_node.parent;
+   nir_cf_node *target = NULL;
+   bool in_then = false;
+
+   nir_foreach_use_including_if (src, &load->def) {
+      if (nir_src_is_if(src))
+         return false;
+      nir_instr *use = nir_src_use_instr(src);
+      if (use->type == nir_instr_type_phi)
+         return false;
+      nir_cf_node *anc = rusticl_ancestor_in(use, parent);
+      if (!anc || anc == &block->cf_node || anc->type != nir_cf_node_if)
+         return false;
+      nir_if *nif = nir_cf_node_as_if(anc);
+      /* which branch: the node directly inside the if */
+      nir_cf_node *child = rusticl_ancestor_in(use, &nif->cf_node);
+      bool then = false;
+      foreach_list_typed (nir_cf_node, n, node, &nif->then_list) {
+         if (n == child)
+            then = true;
+      }
+      if (target && (target != anc || in_then != then))
+         return false;
+      target = anc;
+      in_then = then;
+   }
+   if (!target)
+      return false;
+
+   /* nothing between the load and the if may write memory or synchronize */
+   for (nir_instr *i = nir_instr_next(&load->instr); i; i = nir_instr_next(i)) {
+      if (rusticl_instr_blocks_load_sink(i))
+         return false;
+   }
+   for (nir_cf_node *n = nir_cf_node_next(&block->cf_node); n != target; n = nir_cf_node_next(n)) {
+      if (rusticl_cf_blocks_load_sink(n))
+         return false;
+   }
+
+   nir_if *nif = nir_cf_node_as_if(target);
+   nir_instr_move(nir_before_cf_list(in_then ? &nif->then_list : &nif->else_list), &load->instr);
+   return true;
+}
+
+/* Moves global loads into the later if-branch holding all their uses when no store, atomic,
+ * barrier or call lies in between, so a load only needed on a rare path (e.g. after an early
+ * distance check) isn't issued every iteration. Never moves into loops. */
+bool
+rusticl_sink_global_loads(nir_shader *nir)
+{
+   bool progress = false;
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   bool again;
+   do {
+      again = false;
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr_safe (instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+            if (intr->intrinsic != nir_intrinsic_load_global &&
+                intr->intrinsic != nir_intrinsic_load_global_offset &&
+                intr->intrinsic != nir_intrinsic_load_global_constant &&
+                intr->intrinsic != nir_intrinsic_load_global_constant_offset)
+               continue;
+            if (nir_intrinsic_access(intr) & ACCESS_VOLATILE)
+               continue;
+            if (rusticl_try_sink_load(intr))
+               again = progress = true;
+         }
+      }
+   } while (again);
+
+   return nir_progress(progress, impl, nir_metadata_control_flow);
+}
