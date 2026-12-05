@@ -967,6 +967,16 @@ disk_cache_write_item_to_disk(struct disk_cache_put_job *dc_job,
  * If the mkdir param is set we create the directory if it doesn't already
  * exist, if it does not exist and the param is false NULL will be returned.
  */
+/* Set by a frontend that picks a private per-process directory (rusticl on Android, where the cache is
+ * otherwise off and no directory is writable by every process). */
+static const char *default_cache_dir;
+
+void
+disk_cache_set_default_dir(const char *dir)
+{
+   default_cache_dir = dir;
+}
+
 const char *
 disk_cache_generate_cache_dir(void *mem_ctx, const char *gpu_name,
                               const char *driver_id,
@@ -999,6 +1009,12 @@ disk_cache_generate_cache_dir(void *mem_ctx, const char *gpu_name,
 
    if (path) {
       path = concatenate_and_mkdir(mem_ctx, path, cache_dir_name, mkdir);
+      if (!path)
+         return NULL;
+   }
+
+   if (!path && default_cache_dir) {
+      path = concatenate_and_mkdir(mem_ctx, default_cache_dir, cache_dir_name, mkdir);
       if (!path)
          return NULL;
    }
@@ -1092,7 +1108,7 @@ disk_cache_enabled()
     * and writable by the application via `mesa.shader.cache.dir`.
     */
 #if defined(SHADER_CACHE_DISABLE_BY_DEFAULT) || DETECT_OS_ANDROID
-   bool disable_by_default = true;
+   bool disable_by_default = !default_cache_dir;
 #else
    bool disable_by_default = false;
 #endif

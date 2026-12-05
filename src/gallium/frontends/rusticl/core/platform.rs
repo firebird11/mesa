@@ -14,6 +14,7 @@ use mesa_rust_gen::*;
 use mesa_rust_util::string::char_arr_to_cstr;
 use rusticl_opencl_gen::*;
 
+use std::ffi::CString;
 use std::cmp;
 use std::env;
 use std::ffi::c_void;
@@ -166,6 +167,33 @@ fn load_env() {
     }
 }
 
+/// Android keeps Mesa's disk caches off and has no directory every process may write, so pick one per
+/// process, never shared between apps and services: an app's own code_cache (cleared on app updates) or
+/// the camera service's /data/vendor/camera (camera-only; the camera provider builds most OpenCL source).
+/// Other processes keep Mesa's default (off). MESA_SHADER_CACHE_DIR / _DISABLE still take precedence.
+fn android_cache_dir() -> Option<CString> {
+    use std::os::unix::fs::MetadataExt;
+    if !cfg!(target_os = "android") {
+        return None;
+    }
+    // /proc/self belongs to the process's uid
+    let uid = std::fs::metadata("/proc/self").ok()?.uid();
+    let dir = match uid {
+        // AID_CAMERASERVER: the camera provider
+        1047 => "/data/vendor/camera".to_owned(),
+        // apps: /data/user/<user>/<package>/code_cache, package from the process name ("pkg:proc")
+        u if u % 100000 >= 10000 => {
+            let cmdline = std::fs::read("/proc/self/cmdline").ok()?;
+            let name = cmdline.split(|&b| b == 0 || b == b':').next()?;
+            let pkg = std::str::from_utf8(name).ok()?;
+            format!("/data/user/{}/{pkg}/code_cache", u / 100000)
+        }
+        _ => return None,
+    };
+    std::fs::metadata(&dir).ok()?.is_dir().then_some(())?;
+    CString::new(dir).ok()
+}
+
 impl Platform {
     pub fn as_ptr(&self) -> cl_platform_id {
         ptr::from_ref(self) as cl_platform_id
@@ -267,6 +295,12 @@ impl Platform {
 
         unsafe {
             glsl_type_singleton_init_or_ref();
+        }
+
+        // before the devices: their screens create the driver's shader cache
+        if let Some(dir) = android_cache_dir() {
+            // leaked: the caches keep using it for the life of the process
+            unsafe { mesa_rust_gen::disk_cache_set_default_dir(dir.into_raw()) };
         }
 
         self.devs = Device::all();

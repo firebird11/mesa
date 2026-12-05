@@ -171,6 +171,13 @@ disk_cache_create_custom(const char *gpu_name, const char *driver_id,
                          uint32_t max_size);
 
 /**
+ * Default cache directory of the process, used when MESA_SHADER_CACHE_DIR is not set; also turns the
+ * cache on where it is off by default (Android). Call before creating caches; `dir` must stay valid.
+ */
+void
+disk_cache_set_default_dir(const char *dir);
+
+/**
  * Destroy a cache object, (freeing all associated resources).
  */
 void
@@ -285,6 +292,11 @@ disk_cache_create_custom(const char *gpu_name, const char *driver_id,
                          uint32_t max_size)
 {
    return NULL;
+}
+
+static inline void
+disk_cache_set_default_dir(const char *dir)
+{
 }
 
 static inline void
