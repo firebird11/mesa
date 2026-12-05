@@ -539,6 +539,7 @@ impl PipeContext {
         work_dim: u32,
         block: [u32; 3],
         grid: [u32; 3],
+        global_offset: [u32; 3],
         variable_local_mem: u32,
         globals: &[&PipeResourceOwned],
     ) {
@@ -548,6 +549,7 @@ impl PipeContext {
             work_dim: work_dim,
             block: block,
             grid: grid,
+            global_offset: global_offset,
             globals: globals.as_mut_ptr(),
             num_globals: globals.len() as u32,
             ..Default::default()

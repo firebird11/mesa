@@ -179,6 +179,49 @@ validate_buffer_descriptor(struct fd_context *ctx, struct fd6_descriptor_set *se
    set->seqno[slot] = rsc->seqno;
 }
 
+/* Native Qualcomm kernels address their write images as non-bindless UAV
+ * slots (stib ..., <slot>), not through a descriptor set: load a UAV table of
+ * the bound compute images 0..n-1 (the a6xx "bindful IBO" state).
+ */
+template <chip CHIP>
+void
+fd6_emit_native_uavs(struct fd_context *ctx, fd_cs &cs, unsigned n)
+{
+   struct fd_shaderimg_stateobj *imgso = &ctx->shaderimg[MESA_SHADER_COMPUTE];
+   struct fd_bo *desc = fd_bo_new(ctx->dev, n * FDL6_TEX_CONST_DWORDS * 4,
+                                  FD_BO_GPUREADONLY | FD_BO_HINT_COMMAND,
+                                  "uav desc");
+   uint32_t *buf = (uint32_t *)fd_bo_map(desc);
+   fd_bo_mark_for_dump(desc);
+
+   for (unsigned i = 0; i < n; i++, buf += FDL6_TEX_CONST_DWORDS) {
+      struct pipe_image_view *img = &imgso->si[i];
+      memset(buf, 0, FDL6_TEX_CONST_DWORDS * 4);
+      if (!img->resource)
+         continue;
+      fd6_image_descriptor<CHIP>(ctx, img, buf);
+      cs.attach_bo(fd_resource(img->resource)->bo);
+   }
+   cs.attach_bo(desc);
+
+   fd_pkt7(cs, CP_LOAD_STATE6_FRAG, 3)
+      .add(CP_LOAD_STATE6_0(
+         .state_type = ST6_UAV,
+         .state_src = SS6_INDIRECT,
+         .state_block = SB6_CS_SHADER,
+         .num_unit = n,
+      ))
+      .add(CP_LOAD_STATE6_EXT_SRC_ADDR(desc));
+
+   with_crb (cs, 3) {
+      crb.add(SP_CS_UAV_BASE(CHIP, .bo = desc));
+      crb.add(A6XX_SP_CS_USIZE(n));
+   }
+
+   fd_bo_del(desc);
+}
+FD_GENX(fd6_emit_native_uavs);
+
 /* Build bindless descriptor state, returns ownership of state reference */
 template <chip CHIP>
 struct fd_ringbuffer *

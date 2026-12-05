@@ -24,6 +24,7 @@
 #include "fd6_const.h"
 #include "fd6_context.h"
 #include "fd6_emit.h"
+#include "fd6_image.h"
 #include "fd6_pack.h"
 
 #include <ctype.h>
@@ -168,6 +169,29 @@ cs_program_emit(struct fd_screen *screen, fd_crb &crb, struct ir3_shader_variant
 
 #define QCOM_NATIVE_ARG_BASE 80 /* c20.x, in dwords */
 
+/* Const dwords an arg occupies: pointers and by-value struct copies (passed as
+ * a pointer) take 2, scalars and vectors their size. The Qualcomm compiler packs
+ * small scalars into consecutive dwords (int args at c20.y, c20.z, ..).
+ */
+static uint32_t
+qcom_native_arg_dwords(const struct pipe_qcom_native_arg *a)
+{
+   if (a->kind != PIPE_QCOM_NATIVE_ARG_SCALAR)
+      return 2;
+   return DIV_ROUND_UP(a->size, 4);
+}
+
+/* End of the arg slots, in dwords from c20.x, rounded up to whole vec4s. */
+static uint32_t
+qcom_native_args_end(const struct pipe_qcom_native_cs *n)
+{
+   uint32_t end = 0;
+   for (unsigned i = 0; i < n->num_args; i++)
+      end = MAX2(end, n->args[i].const_dword - QCOM_NATIVE_ARG_BASE +
+                         qcom_native_arg_dwords(&n->args[i]));
+   return align(end, 4);
+}
+
 /* Register footprint of raw ISA: highest rN / hrN it names (r48+ are the
  * preloaded sysval registers, not part of the footprint).
  */
@@ -215,7 +239,7 @@ fd6_native_compute_state_create(struct pipe_context *pctx,
    /* Const slots: literals from the binary, zeroed arg slots (so constlen
     * covers them); the assembler turns these into immediates.
     */
-   uint32_t max_dword = QCOM_NATIVE_ARG_BASE + 4 * n->num_args;
+   uint32_t max_dword = QCOM_NATIVE_ARG_BASE + qcom_native_args_end(n);
    for (unsigned i = 0; i < n->num_lits; i++)
       max_dword = MAX2(max_dword, n->lits[i].const_dword + 1);
    uint32_t vec4s = DIV_ROUND_UP(max_dword, 4);
@@ -225,8 +249,10 @@ fd6_native_compute_state_create(struct pipe_context *pctx,
       cvals[n->lits[i].const_dword] = n->lits[i].value;
       used[n->lits[i].const_dword / 4] = true;
    }
-   for (unsigned i = 0; i < n->num_args; i++)
-      used[n->args[i].const_dword / 4] = true;
+   for (unsigned i = 0; i < n->num_args; i++) {
+      for (unsigned d = 0; d < qcom_native_arg_dwords(&n->args[i]); d++)
+         used[(n->args[i].const_dword + d) / 4] = true;
+   }
 
    char *hdr = NULL;
    size_t hdr_len = 0;
@@ -280,6 +306,7 @@ fd6_native_compute_state_create(struct pipe_context *pctx,
    v->cs.local_invocation_id = n->localid_regid;
    v->cs.work_group_id = n->wgid_regid;
    v->num_samp = n->num_images;
+   v->num_uavs = n->num_uavs;
 
    v->bo = fd_bo_new(screen->dev, sz, FD_BO_NOMAP, "qcom-native-cs");
    fd_bo_upload(v->bo, v->bin, 0, sz);
@@ -296,14 +323,27 @@ fd6_native_compute_state_create(struct pipe_context *pctx,
    cp->args = (struct pipe_qcom_native_arg *)
       malloc(n->num_args * sizeof(*cp->args));
    memcpy(cp->args, n->args, n->num_args * sizeof(*cp->args));
-   cp->arg_dwords = 4 * n->num_args;
+   cp->arg_dwords = qcom_native_args_end(n);
+   /* literals sharing a vec4 with the last args: the arg upload rewrites them */
+   cp->arg_init = (uint32_t *)calloc(MAX2(cp->arg_dwords, 1), 4);
+   for (unsigned i = 0; i < n->num_lits; i++) {
+      uint32_t d = n->lits[i].const_dword;
+      if (d >= QCOM_NATIVE_ARG_BASE && d < QCOM_NATIVE_ARG_BASE + cp->arg_dwords)
+         cp->arg_init[d - QCOM_NATIVE_ARG_BASE] = n->lits[i].value;
+   }
    cp->num_images = n->num_images;
+   cp->num_uavs = n->num_uavs;
    if (n->num_images) {
       /* image reads without a sampler, with the vendor driver's sampler
-       * (captured: nearest, unnormalized, clamp to edge)
+       * (captured: nearest, unnormalized; clamp to edge for ArcSoft night
+       * mode's SharpSum, clamp to border (0) for ArcSoft body slimming)
+       * shortcut: picked by "kernel writes images", the only difference found
+       * between the two (not the binary header, image format, type field or
+       * mem flags); capture more native image kernels if one mismatches.
        */
       struct pipe_sampler_state ss = {};
-      ss.wrap_s = ss.wrap_t = ss.wrap_r = PIPE_TEX_WRAP_CLAMP_TO_EDGE;
+      ss.wrap_s = ss.wrap_t = ss.wrap_r = n->num_uavs ? PIPE_TEX_WRAP_CLAMP_TO_BORDER
+                                                      : PIPE_TEX_WRAP_CLAMP_TO_EDGE;
       ss.min_img_filter = ss.mag_img_filter = PIPE_TEX_FILTER_NEAREST;
       ss.min_mip_filter = PIPE_TEX_MIPFILTER_NONE;
       ss.unnormalized_coords = true;
@@ -332,7 +372,8 @@ fd6_emit_native_args(struct fd_context *ctx, fd_cs &cs, struct fd6_compute_state
    if (!cp->arg_dwords)
       return;
 
-   uint32_t *dw = (uint32_t *)calloc(cp->arg_dwords, 4);
+   uint32_t *dw = (uint32_t *)malloc(cp->arg_dwords * 4);
+   memcpy(dw, cp->arg_init, cp->arg_dwords * 4);
    for (unsigned i = 0; in && i < cp->num_args; i++) {
       const struct pipe_qcom_native_arg *a = &cp->args[i];
       uint32_t *dst = &dw[a->const_dword - QCOM_NATIVE_ARG_BASE];
@@ -350,7 +391,7 @@ fd6_emit_native_args(struct fd_context *ctx, fd_cs &cs, struct fd6_compute_state
          memcpy(dst, &iova, 8);
          pipe_resource_reference(&res, NULL);
       } else {
-         memcpy(dst, in + a->input_offset, MIN2(a->size, 16));
+         memcpy(dst, in + a->input_offset, MIN2(a->size, 4 * qcom_native_arg_dwords(a)));
       }
    }
    fd6_emit_const_user(cs, cp->v, QCOM_NATIVE_ARG_BASE, cp->arg_dwords, dw);
@@ -451,6 +492,8 @@ fd6_launch_grid(struct fd_context *ctx, const struct pipe_grid_info *info) in_dt
 
    if (cp->native) {
       fd6_emit_native_args<CHIP>(ctx, cs, cp);
+      if (cp->num_uavs)
+         fd6_emit_native_uavs<CHIP>(ctx, cs, cp->num_uavs);
    } else {
       if (ctx->gen_dirty & BIT(FD6_GROUP_CONST))
          fd6_emit_cs_user_consts<CHIP>(ctx, cs, cp->v);
@@ -498,15 +541,15 @@ fd6_launch_grid(struct fd_context *ctx, const struct pipe_grid_info *info) in_dt
       crb.add(SP_CS_NDRANGE_1(CHIP,
          .globalsize_x = local_size[0] * num_groups[0],
       ));
-      crb.add(SP_CS_NDRANGE_2(CHIP, .globaloff_x = 0));
+      crb.add(SP_CS_NDRANGE_2(CHIP, .globaloff_x = cp->native ? info->global_offset[0] : 0));
       crb.add(SP_CS_NDRANGE_3(CHIP,
          .globalsize_y = local_size[1] * num_groups[1],
       ));
-      crb.add(SP_CS_NDRANGE_4(CHIP, .globaloff_y = 0));
+      crb.add(SP_CS_NDRANGE_4(CHIP, .globaloff_y = cp->native ? info->global_offset[1] : 0));
       crb.add(SP_CS_NDRANGE_5(CHIP,
          .globalsize_z = local_size[2] * num_groups[2],
       ));
-      crb.add(SP_CS_NDRANGE_6(CHIP, .globaloff_z = 0));
+      crb.add(SP_CS_NDRANGE_6(CHIP, .globaloff_z = cp->native ? info->global_offset[2] : 0));
 
       crb.add(SP_CS_KERNEL_GROUP_X(CHIP, num_groups[0]));
       crb.add(SP_CS_KERNEL_GROUP_Y(CHIP, num_groups[1]));
@@ -563,6 +606,7 @@ fd6_compute_state_delete(struct pipe_context *pctx, void *_hwcso)
    if (hwcso->native) {
       if (hwcso->default_sampler)
          pctx->delete_sampler_state(pctx, hwcso->default_sampler);
+      free(hwcso->arg_init);
       fd_bo_del(hwcso->v->bo);
       ralloc_free(hwcso->native_shader);
       free(hwcso->args);
@@ -599,7 +643,12 @@ fd6_get_compute_state_info(struct pipe_context *pctx, void *cso, struct pipe_com
    unsigned reg_file_size_vec4 = info->props.reg_size_vec4 * threadsize_base * info->wave_granularity;
    unsigned vec4_regs_per_thread = MAX2(v->info.max_reg + 1, 1);
 
-   cinfo->max_threads = MIN2(cinfo->max_threads, reg_file_size_vec4 / vec4_regs_per_thread);
+   /* Native Qualcomm kernels were compiled for the vendor driver's limits: it
+    * reports the wave limit (1024 on A640) whatever their register footprint
+    * (ArcSoft body slimming launches 16x4x16 groups of 26-register kernels).
+    */
+   if (!cs->native)
+      cinfo->max_threads = MIN2(cinfo->max_threads, reg_file_size_vec4 / vec4_regs_per_thread);
 
    cinfo->private_memory = v->pvtmem_size;
 }

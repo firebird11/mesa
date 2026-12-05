@@ -1005,6 +1005,13 @@ struct pipe_grid_info
     */
    uint grid_base[3];
 
+   /**
+    * Global offset in work-items, for native Qualcomm kernels
+    * (PIPE_SHADER_IR_NATIVE_QCOM): they take their position only from the
+    * hardware's work-group offset registers, so the driver programs it there.
+    */
+   uint global_offset[3];
+
    /* Indirect compute parameters resource: If not NULL, block sizes are taken
     * from this buffer instead, which is laid out as follows:
     *

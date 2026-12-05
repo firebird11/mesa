@@ -20,4 +20,8 @@ fd6_build_bindless_state(struct fd_context *ctx, mesa_shader_stage shader,
 template <chip CHIP>
 void fd6_image_init(struct pipe_context *pctx);
 
+class fd_cs;
+template <chip CHIP>
+void fd6_emit_native_uavs(struct fd_context *ctx, fd_cs &cs, unsigned n) assert_dt;
+
 #endif /* FD6_IMAGE_H_ */

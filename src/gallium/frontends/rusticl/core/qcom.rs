@@ -31,8 +31,11 @@ pub enum QcomArgKind {
     Scalar,
     Global,
     Struct,
-    /// read-only image2d_t: no const slot, texture/sampler slot in arg order
+    /// read-only image2d_t / image2d_array_t: no const slot, texture/sampler slot t#i/s#i
+    /// in order among the read images
     Image,
+    /// write-only image: no const slot, IBO slot in order among the write images
+    ImageWrite,
 }
 
 pub struct QcomArg {
@@ -97,9 +100,13 @@ fn split_name_type(s: &str, kind: QcomArgKind) -> Option<(String, String)> {
         let i = s.find("struct ")?;
         return Some((s[..i].to_owned(), s[i..].to_owned()));
     }
-    if kind == QcomArgKind::Image {
-        let n = s.strip_suffix("image2d_t")?;
-        return Some((n.to_owned(), "image2d_t".to_owned()));
+    if matches!(kind, QcomArgKind::Image | QcomArgKind::ImageWrite) {
+        for t in ["image2d_array_t", "image2d_t", "image1d_t"] {
+            if let Some(n) = s.strip_suffix(t) {
+                return Some((n.to_owned(), t.to_owned()));
+            }
+        }
+        return None;
     }
     // longest matching base type wins (uint vs int, uchar vs char)
     let mut best: Option<&str> = None;
@@ -150,6 +157,8 @@ impl QcomProgram {
             .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
             .collect();
         const END: u64 = 0x0300_0000_0000_0000;
+        // cat0 flags an `end` may carry: (sy), (jp), (ss); empty kernels are a lone `(sy)end`
+        const END_FLAGS: u64 = 1 << 60 | 1 << 59 | 1 << 44;
 
         let mut lits = Vec::new();
         if let Some(&(o, _, cnt, es)) = secs.get(6) {
@@ -170,6 +179,8 @@ impl QcomProgram {
         // argument records: fields [stride, index, 2, const_dword, bits, type, ..] + name string
         let mut kernels: Vec<QcomKernel> = Vec::new();
         let mut p = 0;
+        let mut num_reads = 0;
+        let mut num_writes = 0;
         while p + ARG_FIELDS + 4 <= b.len() {
             let (Some(stride), Some(idx), Some(two), Some(cdw), Some(bits), Some(code)) = (
                 rd(b, p),
@@ -182,7 +193,9 @@ impl QcomProgram {
                 break;
             };
             let s = stride as usize;
-            let is_image = two == 5 && code == 9 && cdw == 0;
+            // image records: field 3 is the slot, texture t#i for reads and UAV i for writes,
+            // each counted in arg order
+            let is_image = two == 5 && code == 9;
             if !(two == 2 || is_image)
                 || !(ARG_FIELDS + 4..=ARG_FIELDS + 256).contains(&s)
                 || (!is_image && (cdw < ARG_BASE_DWORD || cdw >= ARG_BASE_DWORD + 4 * (idx + 1)))
@@ -194,8 +207,28 @@ impl QcomProgram {
                 p += 4;
                 continue;
             };
+            if idx == 0 {
+                // slots are numbered per kernel
+                num_reads = 0;
+                num_writes = 0;
+            }
+            // image records: field 7 is the access (1 read, 2 write)
+            let access = rd(b, p + 28)?;
             let kind = match code {
-                0x9 if is_image => QcomArgKind::Image,
+                0x9 if is_image && access == 1 => {
+                    if cdw != num_reads {
+                        return None;
+                    }
+                    num_reads += 1;
+                    QcomArgKind::Image
+                }
+                0x9 if is_image && access == 2 => {
+                    if cdw != num_writes {
+                        return None;
+                    }
+                    num_writes += 1;
+                    QcomArgKind::ImageWrite
+                }
                 0xa => QcomArgKind::Global,
                 0xb => QcomArgKind::Struct,
                 0x1 | 0x5 => QcomArgKind::Scalar,
@@ -229,7 +262,7 @@ impl QcomProgram {
         // ISA: kernels back to back in kernel order, each ending with `end`
         let mut at = 0;
         for kern in &mut kernels {
-            let end = at + instrs[at..].iter().position(|&i| i == END)?;
+            let end = at + instrs[at..].iter().position(|&i| i & !END_FLAGS == END)?;
             kern.isa = instrs[at..=end].to_vec();
             at = end + 1;
         }
@@ -268,6 +301,7 @@ impl QcomProgram {
                 .map(|a| match a.kind {
                     QcomArgKind::Global => format!("global {} {}", a.type_name, a.name),
                     QcomArgKind::Image => format!("read_only {} {}", a.type_name, a.name),
+                    QcomArgKind::ImageWrite => format!("write_only {} {}", a.type_name, a.name),
                     _ => format!("{} {}", a.type_name, a.name),
                 })
                 .collect();
@@ -277,13 +311,41 @@ impl QcomProgram {
                 let _ = match (a.kind, a.type_name.as_str()) {
                     (QcomArgKind::Global, _) => writeln!(src, "      acc += (ulong){};", a.name),
                     (QcomArgKind::Struct, _) => writeln!(src, "      acc += {}.b[0];", a.name),
+                    (QcomArgKind::Image, "image2d_array_t") => {
+                        writeln!(src, "      acc += read_imageui({}, (int4)(0)).x;", a.name)
+                    }
+                    (QcomArgKind::Image, "image1d_t") => {
+                        writeln!(src, "      acc += read_imageui({}, 0).x;", a.name)
+                    }
                     (QcomArgKind::Image, _) => {
                         writeln!(src, "      acc += read_imageui({}, (int2)(0, 0)).x;", a.name)
+                    }
+                    // written below, once acc holds every arg
+                    (QcomArgKind::ImageWrite, _) => Ok(()),
+                    // vector by-value args (uint8 ...): one component keeps the arg live
+                    (QcomArgKind::Scalar, t) if t.ends_with(|c: char| c.is_ascii_digit()) => {
+                        if t.starts_with("float") {
+                            writeln!(src, "      acc += as_uint({}.s0);", a.name)
+                        } else if t.starts_with("half") {
+                            writeln!(src, "      acc += as_ushort({}.s0);", a.name)
+                        } else {
+                            writeln!(src, "      acc += (ulong){}.s0;", a.name)
+                        }
                     }
                     (_, "float") => writeln!(src, "      acc += as_uint({});", a.name),
                     (_, "half") => writeln!(src, "      acc += as_ushort({});", a.name),
                     _ => writeln!(src, "      acc += (ulong){};", a.name),
                 };
+            }
+            // sinks after the loop: an arg only accumulated after the last sink would be dead
+            // and get no kernel input slot
+            for a in k.args.iter().filter(|a| a.kind == QcomArgKind::ImageWrite) {
+                let coord = match a.type_name.as_str() {
+                    "image2d_array_t" => "(int4)(0)",
+                    "image1d_t" => "0",
+                    _ => "(int2)(0)",
+                };
+                let _ = writeln!(src, "      write_imageui({}, {coord}, (uint4)(acc));", a.name);
             }
             if let Some(g) = k.args.iter().find(|a| a.kind == QcomArgKind::Global) {
                 let _ = writeln!(src, "      *(global ulong *){} = acc;", g.name);

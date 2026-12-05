@@ -466,6 +466,12 @@ pub struct NirKernelBuilds {
     info: OnceLock<pipe_compute_state_object_info>,
 }
 
+impl NirKernelBuilds {
+    pub fn is_native(&self) -> bool {
+        self.default_build.native
+    }
+}
+
 impl Index<NirKernelVariant> for NirKernelBuilds {
     type Output = NirKernelBuild;
 
@@ -513,6 +519,8 @@ impl NirKernelBuilds {
 
 pub struct NirKernelBuild {
     nir_or_cso: KernelDevStateVariant,
+    /// a precompiled Qualcomm kernel (see [`crate::core::qcom`])
+    native: bool,
     constant_buffer: Option<PipeResourceOwned>,
     shared_size: u64,
     input_size: u32,
@@ -530,6 +538,7 @@ impl NirKernelBuild {
         let cb = Self::create_nir_constant_buffer(dev, &out.nir);
         let shared_size = out.nir.shared_size() as u64;
         let printf_info = out.nir.take_printf_info();
+        let is_native = native.is_some();
 
         let nir_or_cso = if let Some((prog, kernel)) = native {
             // Precompiled Qualcomm kernel: the stub only provides the argument layout.
@@ -537,7 +546,7 @@ impl NirKernelBuild {
                 .args
                 .iter()
                 .enumerate()
-                .filter(|(_, a)| a.kind != QcomArgKind::Image)
+                .filter(|(_, a)| !matches!(a.kind, QcomArgKind::Image | QcomArgKind::ImageWrite))
                 .map(|(i, a)| {
                     let live = out.compiled_args.iter().find(|c| {
                         c.kind == CompiledKernelArgType::APIArg(i) && !c.dead
@@ -550,7 +559,7 @@ impl NirKernelBuild {
                             QcomArgKind::Scalar => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_SCALAR as u32,
                             QcomArgKind::Global => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_GLOBAL as u32,
                             QcomArgKind::Struct => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_STRUCT as u32,
-                            QcomArgKind::Image => unreachable!(),
+                            QcomArgKind::Image | QcomArgKind::ImageWrite => unreachable!(),
                         },
                     }
                 })
@@ -569,6 +578,7 @@ impl NirKernelBuild {
                 args: args.as_ptr(),
                 input_size: out.input_size,
                 num_images: kernel.args.iter().filter(|a| a.kind == QcomArgKind::Image).count() as u32,
+                num_uavs: kernel.args.iter().filter(|a| a.kind == QcomArgKind::ImageWrite).count() as u32,
             };
             // SAFETY: the driver copies what it needs; same sharing rules as NIR CSOs.
             KernelDevStateVariant::Cso(unsafe { SharedCSOWrapper::new_native(dev, &native) })
@@ -584,6 +594,7 @@ impl NirKernelBuild {
 
         NirKernelBuild {
             nir_or_cso: nir_or_cso,
+            native: is_native,
             constant_buffer: cb,
             shared_size: shared_size,
             input_size: out.input_size,
@@ -1881,6 +1892,7 @@ impl Kernel {
         let work_group_size_hint = self.kernel_info.work_group_size_hint;
         let args = self.kernel_info.args.clone();
         let nir_kernel_builds = Arc::clone(&self.builds[dev]);
+        let native = nir_kernel_builds.is_native();
         let mut bdas = self.bdas.clone();
         let svms = self.svms.clone();
 
@@ -2314,10 +2326,20 @@ impl Kernel {
                         ];
 
                         ctx.update_cb0(exec_builder.input())?;
+                        // Native kernels ignore rusticl's offsets in the kernel input: the
+                        // hardware adds this to their work-group offset registers instead.
+                        let hw_offset = if native {
+                            [0, 1, 2].map(|i| {
+                                (this_offsets[i] * block[i] as usize + global_offset[i]) as u32
+                            })
+                        } else {
+                            [0; 3]
+                        };
                         ctx.launch_grid(
                             work_dim,
                             block,
                             this_grid,
+                            hw_offset,
                             variable_local_size as u32,
                             &bdas,
                         );
