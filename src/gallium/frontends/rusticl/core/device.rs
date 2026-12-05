@@ -39,6 +39,7 @@ use std::ops::Deref;
 use std::os::raw::*;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::sync::OnceLock;
 
 /// Contains basic stuff we need to partially initialize Device
 pub struct DeviceBase {
@@ -63,7 +64,8 @@ pub struct DeviceBase {
 pub struct Device {
     pub base: CLObjectBase<CL_INVALID_DEVICE>,
     dev_base: DeviceBase,
-    pub lib_clc: NirShader,
+    /// loaded on first use: programs built from Qualcomm binaries never need it
+    lib_clc: OnceLock<Option<NirShader>>,
 }
 
 impl Deref for Device {
@@ -1561,39 +1563,50 @@ impl Device {
         // now figure out what version we are
         dev_base.check_version();
 
-        // Libclc depends on a few caps which must always be enabled. At runtime we should never
-        // actually pass relevant functionality down to drivers, so this should be fine.
-        let mut spirv_to_nir_opts = dev_base.spirv_to_nir_opts();
-
-        let mut spirv_caps = *spirv_to_nir_opts.caps;
-        spirv_caps.Float64 = true;
-        spirv_caps.Int64 = true;
-        spirv_caps.GenericPointer = true;
-        spirv_to_nir_opts.caps = &spirv_caps;
-
-        let lib_clc = spirv::SPIRVBin::get_lib_clc(dev_base.screen(), spirv_to_nir_opts);
-        match &lib_clc {
-            None => eprintln!(
-                "Libclc failed to load. Please make sure it is installed and provides
-                spirv-mesa3d-.spv and/or spirv64-mesa3d-.spv"
-            ),
-            Some(libclc) => {
-                if !libclc.has_function(c"__clc_mesa_libclc_version") {
-                    rusticl_warn_once!(
-                        "Patched Mesa libclc not detected. Upstream libclc may contain known bugs \
-                        or breaking changes and isn't guaranteed to work reliably. Please visit \
-                        https://gitlab.freedesktop.org/karolherbst/mesa-libclc for more \
-                        information."
-                    );
-                }
-            }
-        }
-
         Some(Device {
             base: CLObjectBase::new_no_dispatch(RusticlTypes::Device),
             dev_base: dev_base,
-            lib_clc: lib_clc?,
+            lib_clc: OnceLock::new(),
         })
+    }
+
+    /// libclc as NIR, loaded on first use (~0.7 s on a phone; only source kernels need it).
+    pub fn lib_clc(&self) -> Result<&NirShader, &'static CStr> {
+        self.lib_clc
+            .get_or_init(|| {
+                // Libclc depends on a few caps which must always be enabled. At runtime we should
+                // never actually pass relevant functionality down to drivers, so this should be
+                // fine.
+                let mut spirv_to_nir_opts = self.spirv_to_nir_opts();
+
+                let mut spirv_caps = *spirv_to_nir_opts.caps;
+                spirv_caps.Float64 = true;
+                spirv_caps.Int64 = true;
+                spirv_caps.GenericPointer = true;
+                spirv_to_nir_opts.caps = &spirv_caps;
+
+                let lib_clc = spirv::SPIRVBin::get_lib_clc(self.screen(), spirv_to_nir_opts);
+                match &lib_clc {
+                    None => eprintln!(
+                        "Libclc failed to load. Please make sure it is installed and provides
+                        spirv-mesa3d-.spv and/or spirv64-mesa3d-.spv"
+                    ),
+                    Some(libclc) => {
+                        if !libclc.has_function(c"__clc_mesa_libclc_version") {
+                            rusticl_warn_once!(
+                                "Patched Mesa libclc not detected. Upstream libclc may contain \
+                                known bugs or breaking changes and isn't guaranteed to work \
+                                reliably. Please visit \
+                                https://gitlab.freedesktop.org/karolherbst/mesa-libclc for more \
+                                information."
+                            );
+                        }
+                    }
+                }
+                lib_clc
+            })
+            .as_ref()
+            .ok_or(c"libclc failed to load")
     }
 
     pub fn all() -> Vec<Device> {

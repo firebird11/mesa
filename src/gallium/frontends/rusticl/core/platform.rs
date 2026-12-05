@@ -329,8 +329,8 @@ impl Platform {
         #[allow(static_mut_refs)]
         PLATFORM_ONCE.call_once(|| unsafe { PLATFORM.init() });
 
-        // Also force initialize Meta so we know it's ready.
-        LazyLock::force(&Self::get().meta);
+        // Meta (built-in fill kernels) initializes on its first fill: building it loads libclc,
+        // ~0.8 s on a phone, which apps running only precompiled Qualcomm kernels never need.
     }
 
     pub fn all_devs_have_semaphores(&self) -> bool {

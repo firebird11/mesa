@@ -271,7 +271,7 @@ impl DeviceProgramBuild {
                     .screen
                     .nir_shader_compiler_options(mesa_shader_stage::MESA_SHADER_COMPUTE),
                 device.spirv_to_nir_opts(),
-                &device.lib_clc,
+                device.lib_clc()?,
                 log.as_mut(),
             )
             .ok_or(c"spirv_to_nir failed");

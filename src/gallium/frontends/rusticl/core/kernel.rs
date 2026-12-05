@@ -1403,7 +1403,8 @@ pub(super) fn convert_spirv_to_nir(
     native: NativeKernel,
 ) -> Result<SPIRVToNirResult, &'static CStr> {
     let cache = dev.screen().shader_cache();
-    let key = build.hash_key(cache.as_ref(), name, &dev.lib_clc);
+    let lib_clc = dev.lib_clc()?;
+    let key = build.hash_key(cache.as_ref(), name, lib_clc);
     let spirv_info = build.kernel_info(name).unwrap();
 
     match cache
@@ -1420,7 +1421,7 @@ pub(super) fn convert_spirv_to_nir(
                 nir.print();
             }
 
-            let (mut args, nir) = compile_nir_to_args(dev, nir, args, &dev.lib_clc, build.fast_math())?;
+            let (mut args, nir) = compile_nir_to_args(dev, nir, args, lib_clc, build.fast_math())?;
             let (default_build, optimized) = compile_nir_remaining(dev, nir, &args, name);
 
             for build in [Some(&default_build), optimized.as_ref()].into_iter() {
