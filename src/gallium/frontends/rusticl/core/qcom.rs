@@ -13,6 +13,9 @@
 //!    from 0; type 0xa is the ISA (8 bytes per instruction, kernels back to back in kernel order,
 //!    each ending with `end`), type 6 holds literal constants (`[value, 0, 0, 0, const_dword, ..]`,
 //!    entsize 0x28), type 0x25 holds `[?, wgid_regid, wgsize_regid, wgoffset_regid]`.
+//!    Per kernel (entry i = kernel i): type 1 (0x50-byte entries) dword 3 is the full register
+//!    footprint and dword 4 the half one, type 0x24 dword 1 the branch stack depth; the vendor
+//!    driver programs SP_CS_CNTL_0 with exactly these (checked against captures).
 //!  - per kernel: its name string (kernels with images: two more dwords), then one record per
 //!    argument (read-only images: field 2 is 5, const_dword 0, type 9): 0x90 bytes of
 //!    fields `[stride, index, 2, const_dword, size_bits, type_code, ..]` and then the argument's
@@ -50,9 +53,13 @@ pub struct QcomKernel {
     pub name: String,
     pub args: Vec<QcomArg>,
     pub isa: Vec<u64>,
+    /// (full regs, half regs, branch stack) from the binary, 0s when absent
+    pub regs: (u32, u32, u32),
 }
 
 pub struct QcomProgram {
+    /// hash of the binary, keys the per-process build memo (see `program.rs`)
+    pub hash: u64,
     pub kernels: Vec<QcomKernel>,
     pub lits: Vec<pipe_qcom_native_lit>,
     pub wgid_regid: u32,
@@ -239,6 +246,7 @@ impl QcomProgram {
                     name: cstr_before(b, p)?.to_owned(),
                     args: Vec::new(),
                     isa: Vec::new(),
+                    regs: (0, 0, 0),
                 });
             }
             let kern = kernels.last_mut()?;
@@ -260,6 +268,16 @@ impl QcomProgram {
         }
 
         // ISA: kernels back to back in kernel order, each ending with `end`
+        let entry = |t: usize, i: usize, dw: usize| match secs.get(t) {
+            Some(&(o, _, cnt, es)) if i < cnt && dw * 4 + 4 <= es => rd(b, o + i * es + dw * 4),
+            _ => None,
+        };
+        for (i, kern) in kernels.iter_mut().enumerate() {
+            if let (Some(full), Some(half)) = (entry(1, i, 3), entry(1, i, 4)) {
+                kern.regs = (full, half, entry(0x24, i, 1).unwrap_or(16));
+            }
+        }
+
         let mut at = 0;
         for kern in &mut kernels {
             let end = at + instrs[at..].iter().position(|&i| i & !END_FLAGS == END)?;
@@ -267,7 +285,11 @@ impl QcomProgram {
             at = end + 1;
         }
 
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(b, &mut hasher);
+
         Some(Self {
+            hash: std::hash::Hasher::finish(&hasher),
             kernels: kernels,
             lits: lits,
             wgid_regid: wgid,

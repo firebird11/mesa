@@ -296,11 +296,22 @@ fd6_native_compute_state_create(struct pipe_context *pctx,
    v->info.instrs_count = n->isa_instrs;
    v->instrlen = sz / align_bytes;
 
-   int max_full, max_half;
-   qcom_native_footprint(screen, n->isa, n->isa_instrs, &max_full, &max_half);
-   /* +2 covers (rptN)/(r) register runs the text scan does not expand */
-   v->info.max_reg = MIN2(max_full + 3, 47);
-   v->info.max_half_reg = MIN2(max_half + 3, 47);
+   if (n->full_regs) {
+      /* the vendor's own footprint and branch stack, as its driver programs them */
+      v->info.max_reg = n->full_regs - 1;
+      v->info.max_half_reg = (int)n->half_regs - 1;
+      v->branchstack = n->branchstack;
+   } else {
+      int max_full, max_half;
+      qcom_native_footprint(screen, n->isa, n->isa_instrs, &max_full, &max_half);
+      /* +2 covers (rptN)/(r) register runs the text scan does not expand */
+      v->info.max_reg = MIN2(max_full + 3, 47);
+      v->info.max_half_reg = MIN2(max_half + 3, 47);
+   }
+   /* wave size like the vendor driver (captured: 128 up to 12 regs, 64 from 18 on),
+    * which is ir3's non-fp16 rule: max waves stay >= 4 * wave granularity */
+   v->info.double_threadsize = (v->info.max_reg + 1) * 2 <= compiler->reg_size_vec4 / 4 &&
+                               ir3_shader_branchstack_hw(v) <= compiler->max_branchstack;
    v->mergedregs = false;
    v->local_size_variable = true;
    v->cs.local_invocation_id = n->localid_regid;

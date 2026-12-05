@@ -579,6 +579,9 @@ impl NirKernelBuild {
                 input_size: out.input_size,
                 num_images: kernel.args.iter().filter(|a| a.kind == QcomArgKind::Image).count() as u32,
                 num_uavs: kernel.args.iter().filter(|a| a.kind == QcomArgKind::ImageWrite).count() as u32,
+                full_regs: kernel.regs.0,
+                half_regs: kernel.regs.1,
+                branchstack: kernel.regs.2,
             };
             // SAFETY: the driver copies what it needs; same sharing rules as NIR CSOs.
             KernelDevStateVariant::Cso(unsafe { SharedCSOWrapper::new_native(dev, &native) })

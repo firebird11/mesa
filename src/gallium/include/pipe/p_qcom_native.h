@@ -62,6 +62,9 @@ struct pipe_qcom_native_cs {
    uint32_t input_size;       /* size of the frontend's kernel input buffer */
    uint32_t num_images;       /* read-only images, bound at t#0.. / s#0.. in arg order */
    uint32_t num_uavs;         /* write images, non-bindless UAV slots 0.. in arg order */
+   uint32_t full_regs;        /* register footprint from the binary (vec4s), 0 = unknown */
+   uint32_t half_regs;
+   uint32_t branchstack;
 };
 
 #define PIPE_QCOM_NATIVE_MAGIC 0x51434e31 /* "QCN1" */
