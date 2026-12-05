@@ -27,9 +27,11 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::ffi::CString;
+use std::ptr;
 use std::ptr::addr_of;
 use std::slice;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::Once;
@@ -212,6 +214,7 @@ impl ProgramBuild {
 }
 
 #[derive(Default)]
+#[derive(Clone)]
 pub struct DeviceProgramBuild {
     spirv: Option<spirv::SPIRVBin>,
     status: cl_build_status,
@@ -856,9 +859,10 @@ impl Program {
             }
             ProgramSourceType::Src(src) => {
                 let clang_args = options.get_clang_args(device);
-                // Qualcomm Adreno built-ins used by Android camera kernels (see qcom.rs)
+                // Qualcomm Adreno built-ins used by Android camera kernels (see qcom.rs); stubs of
+                // precompiled Qualcomm programs never call them
                 let qcom_src;
-                let src = if cfg!(target_os = "android") {
+                let src = if cfg!(target_os = "android") && build_info.qcom.is_none() {
                     let mut s = QCOM_BUILTINS_CLC.as_bytes().to_vec();
                     s.extend_from_slice(b"#line 1\n");
                     s.extend_from_slice(src.as_bytes());
@@ -1171,6 +1175,19 @@ fn debug_logging(p: &Program, devs: &[&Device]) {
 /// provided program and devices.
 ///
 /// The returned closure is suitable for adding to an async queue.
+/// Finished builds of precompiled Qualcomm programs, so apps that create the same binaries again
+/// (ArcSoft body slimming: 196 programs on every Init) skip the stub compile.
+/// shortcut: never evicted; fine for the camera's fixed binary set, bound it if an app streams
+/// many different binaries.
+type QcomMemoKey = (u64, Vec<CString>, Vec<usize>);
+struct QcomBuilt {
+    builds: Vec<(&'static Device, DeviceProgramBuild)>,
+    kernel_info: HashMap<CString, Arc<KernelInfo>>,
+    kernels: Vec<CString>,
+}
+static QCOM_MEMO: LazyLock<Mutex<HashMap<QcomMemoKey, Arc<QcomBuilt>>>> =
+    LazyLock::new(Default::default);
+
 fn create_build_closure(
     program: Arc<Program>,
     devices: Vec<&'static Device>,
@@ -1181,7 +1198,23 @@ fn create_build_closure(
         let is_lib = options.parsed.create_lib;
         let mut build_info = program.build_info();
 
-        for &device in &devices {
+        let memo_key: Option<QcomMemoKey> = build_info.qcom.as_ref().filter(|_| !is_lib).map(|q| {
+            let devs = devices.iter().map(|&d| ptr::from_ref(d) as usize).collect();
+            (q.hash, options.clang_args.clone(), devs)
+        });
+        let memo = memo_key
+            .as_ref()
+            .and_then(|k| QCOM_MEMO.lock().unwrap().get(k).cloned());
+
+        if let Some(memo) = &memo {
+            for (dev, build) in &memo.builds {
+                build_info.builds_by_device.insert(dev, build.clone());
+            }
+            build_info.kernel_info = memo.kernel_info.clone();
+            build_info.kernels = memo.kernels.clone();
+        }
+
+        for &device in devices.iter().filter(|_| memo.is_none()) {
             if !program.do_compile(device, &options, &[], &mut build_info) {
                 continue;
             }
@@ -1204,7 +1237,24 @@ fn create_build_closure(
             Program::do_link(device_build, &spirvs, is_lib, None);
         }
 
-        build_info.rebuild_kernels(&devices, program.is_src());
+        if memo.is_none() {
+            build_info.rebuild_kernels(&devices, program.is_src());
+
+            let ok = devices.iter().all(|d| {
+                build_info.builds_by_device[d].status == CL_BUILD_SUCCESS as cl_build_status
+            });
+            if let (Some(key), true) = (memo_key, ok) {
+                let built = QcomBuilt {
+                    builds: devices
+                        .iter()
+                        .map(|&d| (d, build_info.builds_by_device[d].clone()))
+                        .collect(),
+                    kernel_info: build_info.kernel_info.clone(),
+                    kernels: build_info.kernels.clone(),
+                };
+                QCOM_MEMO.lock().unwrap().insert(key, Arc::new(built));
+            }
+        }
 
         // The callback must be called after we've dropped any mutex locks we're
         // holding.
