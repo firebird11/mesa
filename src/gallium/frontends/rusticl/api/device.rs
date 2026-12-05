@@ -375,6 +375,11 @@ unsafe impl CLInfo<cl_device_info> for cl_device_id {
             ),
             CL_DRIVER_VERSION => v.write::<&CStr>(unsafe { CStr::from_ptr(mesa_version_string()) }),
             CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT => v.write::<bool>(false),
+            // cl_qcom_ext_host_ptr: CL_DEVICE_EXT_MEM_PADDING_IN_BYTES_QCOM and
+            // CL_DEVICE_PAGE_SIZE_QCOM, cl_uint like the vendor driver (0 and 4096 on A640).
+            // ArcSoft body slimming reads the page size and crashes if the query fails.
+            0x40A0 => v.write::<cl_uint>(0),
+            0x40A1 => v.write::<cl_uint>(4096),
             // CL_INVALID_VALUE if param_name is not one of the supported values
             // CL_INVALID_VALUE [...] if param_name is a value that is available as an extension and the corresponding extension is not supported by the device.
             _ => Err(CL_INVALID_VALUE),
