@@ -227,6 +227,44 @@ qcom_native_footprint(struct fd_screen *screen, const uint64_t *isa, uint32_t in
    free(txt);
 }
 
+/* Everything in pipe_qcom_native_cs comes from an app-supplied program
+ * binary: reject what would index past the const file, the kernel input or
+ * the image/sampler tables, or overflow the register fields it lands in.
+ */
+static bool
+qcom_native_cs_valid(const struct ir3_compiler *compiler,
+                     const struct pipe_qcom_native_cs *n)
+{
+   const uint64_t max_dwords = compiler->max_const_compute * 4;
+
+   if (!n->isa || !n->isa_instrs || n->isa_instrs > (1u << 20))
+      return false;
+   if (n->wgid_regid > 0xff || n->wgsize_regid > 0xff ||
+       n->wgoffset_regid > 0xff || n->localid_regid > 0xff)
+      return false;
+   if (n->num_images > 16 || n->num_uavs > PIPE_MAX_SHADER_IMAGES)
+      return false;
+   /* SP_CS_CNTL_0: 6-bit register footprints, 7-bit branch stack */
+   if (n->full_regs > 64 || n->half_regs > 64 || n->branchstack > 127)
+      return false;
+   if ((n->num_lits && !n->lits) || (n->num_args && !n->args))
+      return false;
+
+   for (unsigned i = 0; i < n->num_lits; i++) {
+      if (n->lits[i].const_dword >= max_dwords)
+         return false;
+   }
+   for (unsigned i = 0; i < n->num_args; i++) {
+      const struct pipe_qcom_native_arg *a = &n->args[i];
+      if (a->kind > PIPE_QCOM_NATIVE_ARG_STRUCT ||
+          a->const_dword < QCOM_NATIVE_ARG_BASE ||
+          (uint64_t)a->const_dword + qcom_native_arg_dwords(a) > max_dwords ||
+          (uint64_t)a->input_offset + a->size > n->input_size)
+         return false;
+   }
+   return true;
+}
+
 template <chip CHIP>
 static void *
 fd6_native_compute_state_create(struct pipe_context *pctx,
@@ -235,6 +273,11 @@ fd6_native_compute_state_create(struct pipe_context *pctx,
    struct fd_context *ctx = fd_context(pctx);
    struct fd_screen *screen = ctx->screen;
    struct ir3_compiler *compiler = (struct ir3_compiler *)screen->compiler;
+
+   if (!qcom_native_cs_valid(compiler, n)) {
+      mesa_loge("rejecting malformed native Qualcomm kernel");
+      return NULL;
+   }
 
    /* Const slots: literals from the binary, zeroed arg slots (so constlen
     * covers them); the assembler turns these into immediates.
@@ -614,6 +657,8 @@ static void
 fd6_compute_state_delete(struct pipe_context *pctx, void *_hwcso)
 {
    struct fd6_compute_state *hwcso = (struct fd6_compute_state *)_hwcso;
+   if (!hwcso)
+      return;
    if (hwcso->native) {
       if (hwcso->default_sampler)
          pctx->delete_sampler_state(pctx, hwcso->default_sampler);
@@ -635,6 +680,11 @@ static void
 fd6_get_compute_state_info(struct pipe_context *pctx, void *cso, struct pipe_compute_state_object_info *cinfo)
 {
    struct fd6_compute_state *cs = (struct fd6_compute_state *)cso;
+   if (!cs) {
+      /* failed create (e.g. a rejected native kernel): nothing can launch */
+      memset(cinfo, 0, sizeof(*cinfo));
+      return;
+   }
    struct ir3_shader_variant *v = cs->native ? cs->v :
       ir3_shader_variant(ir3_get_shader((struct ir3_shader_state *)cs->hwcso),
                          null_key, false, &pctx->debug);

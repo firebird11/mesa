@@ -158,7 +158,7 @@ impl QcomProgram {
         }
 
         let &(isa_off, isa_size, _, isa_es) = secs.get(0xa)?;
-        if isa_es != 8 || isa_off + isa_size > b.len() || isa_size == 0 {
+        if isa_es != 8 || isa_off.checked_add(isa_size)? > b.len() || isa_size == 0 {
             return None;
         }
         let instrs: Vec<u64> = b[isa_off..isa_off + isa_size]
@@ -171,6 +171,10 @@ impl QcomProgram {
 
         let mut lits = Vec::new();
         if let Some(&(o, _, cnt, es)) = secs.get(6) {
+            // entries are at least [value, 0, 0, 0, const_dword]; the count must fit the binary
+            if cnt > 0 && (es < 20 || cnt > b.len() / es) {
+                return None;
+            }
             for i in 0..cnt {
                 let r = o + i * es;
                 lits.push(pipe_qcom_native_lit {
@@ -252,7 +256,9 @@ impl QcomProgram {
                 });
             }
             let kern = kernels.last_mut()?;
-            if kern.args.len() != idx as usize {
+            // by-value args are at most a 16-component vector of 64-bit values (128 bytes);
+            // structs are passed by address, their size only sizes the copy
+            if kern.args.len() != idx as usize || (kind == QcomArgKind::Scalar && bits > 128 * 8) {
                 return None;
             }
             let (name, type_name) = split_name_type(text, kind)?;
@@ -277,6 +283,10 @@ impl QcomProgram {
         for (i, kern) in kernels.iter_mut().enumerate() {
             if let (Some(full), Some(half)) = (entry(1, i, 3), entry(1, i, 4)) {
                 kern.regs = (full, half, entry(0x24, i, 1).unwrap_or(16));
+                // SP_CS_CNTL_0 fields: 6-bit footprints, 7-bit branch stack
+                if full > 64 || half > 64 || kern.regs.2 > 127 {
+                    return None;
+                }
             }
         }
 

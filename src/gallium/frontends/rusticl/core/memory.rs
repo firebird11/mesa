@@ -1316,7 +1316,17 @@ impl MemBase {
         match maps.lock().unwrap().entry(ptr.as_ptr() as usize) {
             Entry::Occupied(mut e) => {
                 debug_assert!(!host_ptr.is_null());
-                e.get_mut().count += 1;
+                // Buffers without a host_ptr map through one shadow copy, so maps of the same
+                // offset with a different size or access share this entry: keep the widest
+                // range and any write access, or sync_map/sync_unmap would only cover the first
+                // map and drop the host's writes.
+                let m = e.get_mut();
+                m.count += 1;
+                m.writes |= writes;
+                if layout.size() > m.layout.size() {
+                    m.layout = layout;
+                    m.inner = inner;
+                }
             }
             Entry::Vacant(e) => {
                 e.insert(Mapping {

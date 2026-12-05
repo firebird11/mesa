@@ -433,6 +433,11 @@ fn create_buffer_ext_host_ptr(
         0 => return Err(CL_INVALID_BUFFER_SIZE),
         s => s,
     };
+    // The resource must not reach past the dma-buf: neither the importer nor the CPU mapping
+    // (which covers only the dma-buf) check it.
+    if dmabuf_size(fd).is_ok_and(|avail| size > avail) {
+        return Err(CL_INVALID_BUFFER_SIZE);
+    }
 
     // The memory is the imported dma-buf itself; there is no separate host copy.
     let flags = flags
@@ -497,9 +502,15 @@ fn ext_host_ptr_qcom(host_ptr: *mut c_void) -> CLResult<(i32, Option<usize>)> {
             if anb.is_null() {
                 return Err(CL_INVALID_HOST_PTR);
             }
-            // ANativeWindowBuffer (system/window.h): stride (pixels) at 64, handle at 96
-            let stride = unsafe { *anb.byte_add(64).cast::<i32>() };
-            let handle = unsafe { *anb.byte_add(96).cast::<*const i32>() };
+            // ANativeWindowBuffer (system/window.h): android_native_base_t (magic, version,
+            // reserved[4], incRef, decRef), width, height, stride (pixels), format,
+            // usage_deprecated, layerCount, reserved[1], handle: stride at 64 and handle at 96
+            // on 64-bit, 40 and 60 on 32-bit
+            let ps = size_of::<usize>();
+            let base = 8 + 6 * ps;
+            let handle_off = (base + 20).next_multiple_of(ps) + 2 * ps;
+            let stride = unsafe { *anb.byte_add(base + 8).cast::<i32>() };
+            let handle = unsafe { *anb.byte_add(handle_off).cast::<*const i32>() };
             (native_handle_fd(handle)?, Some(stride as usize))
         }
         CL_MEM_ANDROID_AHARDWAREBUFFER_HOST_PTR_QCOM => {
@@ -508,7 +519,13 @@ fn ext_host_ptr_qcom(host_ptr: *mut c_void) -> CLResult<(i32, Option<usize>)> {
                 return Err(CL_INVALID_HOST_PTR);
             }
             // libnativewindow is loaded in every process that has an AHardwareBuffer to pass
-            let sym = |n: &CStr| unsafe { libc_rust_gen::dlsym(ptr::null_mut(), n.as_ptr()) };
+            // RTLD_DEFAULT: NULL, but 0xffffffff in 32-bit bionic
+            let rtld_default = if cfg!(all(target_os = "android", target_pointer_width = "32")) {
+                usize::MAX as *mut c_void
+            } else {
+                ptr::null_mut()
+            };
+            let sym = |n: &CStr| unsafe { libc_rust_gen::dlsym(rtld_default, n.as_ptr()) };
             let (get_handle, describe) = (
                 sym(c"AHardwareBuffer_getNativeHandle"),
                 sym(c"AHardwareBuffer_describe"),
@@ -566,13 +583,20 @@ fn create_image_ext_host_ptr_qcom(
     let (_, stride) = ext_host_ptr_qcom(host_ptr)?;
     if desc.image_row_pitch == 0 {
         // the vendor wants the pitch for ION images
-        desc.image_row_pitch = stride.ok_or(CL_INVALID_IMAGE_DESCRIPTOR)? * elem_size as usize;
+        desc.image_row_pitch = stride
+            .ok_or(CL_INVALID_IMAGE_DESCRIPTOR)?
+            .checked_mul(elem_size as usize)
+            .ok_or(CL_INVALID_IMAGE_DESCRIPTOR)?;
     }
+    let buf_size = desc
+        .image_row_pitch
+        .checked_mul(desc.image_height)
+        .ok_or(CL_INVALID_IMAGE_SIZE)?;
     let c = Context::arc_from_raw(context)?;
     let buf = create_buffer_ext_host_ptr(
         c,
         cl_mem_flags::from(CL_MEM_READ_WRITE | CL_MEM_EXT_HOST_PTR_QCOM),
-        desc.image_row_pitch * desc.image_height,
+        buf_size,
         host_ptr,
     )?;
     desc.anon_1.mem_object = buf;
