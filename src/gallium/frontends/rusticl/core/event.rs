@@ -26,6 +26,10 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::Weak;
 use std::time::Duration;
+use std::time::Instant;
+
+/// How long the queue thread and blocking host transfers poll before sleeping.
+pub const SPIN_WAIT: Duration = Duration::from_micros(200);
 
 // we assert that those are a continous range of numbers so we won't have to use HashMaps
 static_assert!(CL_COMPLETE == 0);
@@ -273,8 +277,11 @@ impl Event {
         deps: Vec<Arc<Event>>,
         work: Option<EventSig>,
         cleanup: Option<CleanupSig>,
+        profile: bool,
     ) -> CLResult<Arc<Event>> {
-        let profiler: Box<dyn Profiler> = if queue.is_profiling_enabled() {
+        // `profile` is false when no cl_event reaches the app, so nobody can read the times. The
+        // GPU profiler costs a buffer allocation and two timestamp queries per command.
+        let profiler: Box<dyn Profiler> = if profile && queue.is_profiling_enabled() {
             if queue.device.screen().caps().query_buffer_object {
                 Box::new(GPUProfiler::new(queue.device)?)
             } else {
@@ -432,6 +439,26 @@ impl Event {
                 .wait_timeout(lock, Duration::from_secs(1))
                 .unwrap()
                 .0;
+        }
+        lock.status
+    }
+
+    /// Waits until the queue thread ran the command's work (status CL_SUBMITTED or later), not
+    /// for its fence. Returns the status.
+    pub fn wait_submitted(&self) -> cl_int {
+        // The queue thread usually runs the work within tens of microseconds; poll before
+        // sleeping so small blocking transfers don't pay a thread wake-up each.
+        let spin_until = Instant::now() + SPIN_WAIT;
+        while Instant::now() < spin_until {
+            let status = self.state().status;
+            if status <= CL_SUBMITTED as cl_int {
+                return status;
+            }
+            std::hint::spin_loop();
+        }
+        let mut lock = self.state();
+        while lock.status > CL_SUBMITTED as cl_int {
+            lock = self.cv.wait(lock).unwrap();
         }
         lock.status
     }

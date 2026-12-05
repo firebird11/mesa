@@ -192,14 +192,40 @@ pub fn create_and_queue_with_cleanup(
         return Err(CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST);
     }
 
-    let e = Event::new(&q, cmd_type, deps, work, cleanup)?;
+    let e = Event::new(&q, cmd_type, deps, work, cleanup, !event.is_null())?;
     if !event.is_null() {
         // SAFETY: we check for null and valid API use is to pass in a valid pointer
         unsafe {
             event.write(Arc::clone(&e).into_cl());
         }
     }
-    if block {
+    // Blocking host transfers are done once their work ran on the queue thread: the driver's
+    // transfer_map orders them against earlier GPU work on the same memory, and a blocking
+    // read/map/write only has to return once the host side is copied (CL spec). Waiting for the
+    // event's fence instead waits for all earlier GPU work in the queue, which stalls apps that
+    // update small buffers between launches (ArcSoft body slimming: ~1 ms per call).
+    let host_transfer = [
+        CL_COMMAND_READ_BUFFER,
+        CL_COMMAND_WRITE_BUFFER,
+        CL_COMMAND_READ_BUFFER_RECT,
+        CL_COMMAND_WRITE_BUFFER_RECT,
+        CL_COMMAND_READ_IMAGE,
+        CL_COMMAND_WRITE_IMAGE,
+        CL_COMMAND_MAP_BUFFER,
+        CL_COMMAND_MAP_IMAGE,
+    ]
+    .contains(&cmd_type);
+    if block && host_transfer {
+        q.queue(Arc::clone(&e));
+        q.flush(false)?;
+        let err = e.wait_submitted();
+        if e.deps().iter().any(|dep| dep.is_error()) {
+            return Err(CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST);
+        }
+        if err < 0 {
+            return Err(err);
+        }
+    } else if block {
         q.queue(Arc::clone(&e));
         q.flush(true)?;
         if e.deps().iter().any(|dep| dep.is_error()) {
@@ -212,6 +238,12 @@ pub fn create_and_queue_with_cleanup(
         }
     } else {
         q.queue(e);
+        // Hand kernel launches to the queue thread right away so the GPU runs them while the app
+        // keeps enqueueing, like the vendor stack. Otherwise all work waits for the next blocking
+        // call (ArcSoft body slimming: 10-25 ms stalls on maps after long launch chains).
+        if cmd_type == CL_COMMAND_NDRANGE_KERNEL {
+            q.flush(false)?;
+        }
     }
     Ok(())
 }

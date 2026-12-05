@@ -29,6 +29,7 @@ use std::ops::Deref;
 use std::ptr;
 use std::ptr::NonNull;
 use std::sync::mpsc;
+use std::time::Instant;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Weak;
@@ -423,7 +424,15 @@ impl Queue {
                     loop {
                         debug_assert!(flushed.is_empty());
 
-                        let new_events = match rx_t.try_recv() {
+                        // Poll briefly before sleeping: apps doing many small blocking transfers
+                        // otherwise pay a thread wake-up on every call (see `wait_submitted`).
+                        let spin_until = Instant::now() + SPIN_WAIT;
+                        let mut polled = rx_t.try_recv();
+                        while polled.is_err() && Instant::now() < spin_until {
+                            std::hint::spin_loop();
+                            polled = rx_t.try_recv();
+                        }
+                        let new_events = match polled {
                             Ok(evs) => evs,
                             Err(_) => {
                                 // Flush thread's track events before blocking:
