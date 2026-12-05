@@ -9,6 +9,7 @@ use crate::core::kernel::*;
 use crate::core::platform::Platform;
 use crate::core::qcom::QcomProgram;
 use crate::core::qcom::QCOM_BUILTINS_CLC;
+use crate::core::qcom::QCOM_VECTOR_CLC;
 use crate::core::version::CLVersion;
 use crate::impl_cl_type_trait;
 
@@ -908,6 +909,9 @@ impl Program {
                 let qcom_src;
                 let src = if cfg!(target_os = "android") && build_info.qcom.is_none() {
                     let mut s = QCOM_BUILTINS_CLC.as_bytes().to_vec();
+                    if src.to_bytes().windows(16).any(|w| w == b"qcom_write_image") {
+                        s.extend_from_slice(QCOM_VECTOR_CLC.as_bytes());
+                    }
                     s.extend_from_slice(b"#line 1\n");
                     s.extend_from_slice(src.as_bytes());
                     qcom_src = CString::new(s).unwrap();

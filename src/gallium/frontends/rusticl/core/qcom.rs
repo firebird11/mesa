@@ -448,3 +448,57 @@ __attribute__((overloadable, always_inline)) half4 qcom_convolve_imageh(read_onl
 { return convert_half4(__rusticl_qcom_convolve_f(i, s, convert_float2(c), w)); }
 #endif
 ";
+
+/// cl_qcom_vector_image_ops, prepended only to sources that call them (each costs compile time).
+pub const QCOM_VECTOR_CLC: &str = "\
+/* cl_qcom_vector_image_ops: qcom_write_image{f,h}v_<N>x<M>_<fmt>(image, coord, values) writes an N x M block
+ * at coord, values row-major, one per pixel (00 = Y planes) or one 2-vector per pixel (01 = UV planes).
+ * Per-pixel stores instead of the vendor's one packed store; same bytes on NV12/P010 planes (tools/clre/clvw).
+ * P010 values are quantised as the vendor does, (round(v * 1023) << 6), on the plane's 16-bit store.
+ * shortcut: 2x2 on linear planes differs from the vendor, whose bottom row lands elsewhere (looks meant for
+ * UBWC tiles); TP10 (3x1 n10t) variants are plain per-pixel stores, as rusticl has no TP10 images (they only
+ * let programs that also hold TP10 kernels build, as Vidhance's); MIPI (n10m/n12m, u10m/u12m) are missing. */
+#define QCOM_WV_00(v) (float4)((v), 0.0f, 0.0f, 1.0f)
+#define QCOM_WV_01(v) (float4)((v).x, (v).y, 0.0f, 1.0f)
+#define QCOM_WV_N8(v) (v)
+#define QCOM_WV_N10(v) (rint((v) * 1023.0f) * (64.0f / 65535.0f))
+#define QCOM_WV_1(T, AS, NAME, N, M, CH, Q) \
+__attribute__((overloadable, always_inline)) void NAME(write_only image2d_t i, int2 c, AS const T *v) \
+{ for (int y = 0; y < M; y++) for (int x = 0; x < N; x++) \
+   write_imagef(i, c + (int2)(x, y), CH(Q(convert_##T(v[y * N + x])))); }
+#define QCOM_WV(T, NAME, N, M, CH, Q) \
+   QCOM_WV_1(T, __private, NAME, N, M, CH, Q) QCOM_WV_1(T, __global, NAME, N, M, CH, Q) \
+   QCOM_WV_1(T, __local, NAME, N, M, CH, Q) QCOM_WV_1(T, __constant, NAME, N, M, CH, Q)
+#define convert_float(v) (v)
+#define convert_float2(v) (v)
+QCOM_WV(float, qcom_write_imagefv_2x1_n8n00, 2, 1, QCOM_WV_00, QCOM_WV_N8)
+QCOM_WV(float, qcom_write_imagefv_2x2_n8n00, 2, 2, QCOM_WV_00, QCOM_WV_N8)
+QCOM_WV(float, qcom_write_imagefv_4x1_n8n00, 4, 1, QCOM_WV_00, QCOM_WV_N8)
+QCOM_WV(float, qcom_write_imagefv_4x1, 4, 1, QCOM_WV_00, QCOM_WV_N8)
+QCOM_WV(float2, qcom_write_imagefv_2x1_n8n01, 2, 1, QCOM_WV_01, QCOM_WV_N8)
+QCOM_WV(float, qcom_write_imagefv_2x1_n10p00, 2, 1, QCOM_WV_00, QCOM_WV_N10)
+QCOM_WV(float, qcom_write_imagefv_2x2_n10p00, 2, 2, QCOM_WV_00, QCOM_WV_N10)
+QCOM_WV(float, qcom_write_imagefv_4x1_n10p00, 4, 1, QCOM_WV_00, QCOM_WV_N10)
+QCOM_WV(float2, qcom_write_imagefv_2x1_n10p01, 2, 1, QCOM_WV_01, QCOM_WV_N10)
+QCOM_WV(float, qcom_write_imagefv_3x1_n10t00, 3, 1, QCOM_WV_00, QCOM_WV_N8)
+QCOM_WV(float2, qcom_write_imagefv_3x1_n10t01, 3, 1, QCOM_WV_01, QCOM_WV_N8)
+#undef convert_float
+#undef convert_float2
+#ifdef cl_khr_fp16
+#pragma OPENCL EXTENSION cl_khr_fp16 : enable
+#define convert_half(v) convert_float(v)
+#define convert_half2(v) convert_float2(v)
+QCOM_WV(half, qcom_write_imagehv_2x1_n8n00, 2, 1, QCOM_WV_00, QCOM_WV_N8)
+QCOM_WV(half, qcom_write_imagehv_2x2_n8n00, 2, 2, QCOM_WV_00, QCOM_WV_N8)
+QCOM_WV(half, qcom_write_imagehv_4x1_n8n00, 4, 1, QCOM_WV_00, QCOM_WV_N8)
+QCOM_WV(half2, qcom_write_imagehv_2x1_n8n01, 2, 1, QCOM_WV_01, QCOM_WV_N8)
+QCOM_WV(half, qcom_write_imagehv_2x1_n10p00, 2, 1, QCOM_WV_00, QCOM_WV_N10)
+QCOM_WV(half, qcom_write_imagehv_2x2_n10p00, 2, 2, QCOM_WV_00, QCOM_WV_N10)
+QCOM_WV(half, qcom_write_imagehv_4x1_n10p00, 4, 1, QCOM_WV_00, QCOM_WV_N10)
+QCOM_WV(half2, qcom_write_imagehv_2x1_n10p01, 2, 1, QCOM_WV_01, QCOM_WV_N10)
+QCOM_WV(half, qcom_write_imagehv_3x1_n10t00, 3, 1, QCOM_WV_00, QCOM_WV_N8)
+QCOM_WV(half2, qcom_write_imagehv_3x1_n10t01, 3, 1, QCOM_WV_01, QCOM_WV_N8)
+#undef convert_half
+#undef convert_half2
+#endif
+";
