@@ -27,6 +27,7 @@ use rusticl_proc_macros::cl_entrypoint;
 use rusticl_proc_macros::cl_info_entrypoint;
 
 use std::cmp;
+use std::ffi::CStr;
 use std::cmp::Ordering;
 use std::num::NonZeroU64;
 use std::os::raw::c_void;
@@ -362,13 +363,14 @@ fn create_buffer_with_properties(
     // CL_INVALID_VALUE if values specified in flags are not valid as defined in the Memory Flags table.
     validate_mem_flags_create(flags, MemFlagValidationType::Plain)?;
 
+    // before the size check: Android buffer imports take their size from the buffer when size is 0
+    if bit_check(flags, CL_MEM_EXT_HOST_PTR_QCOM) {
+        return create_buffer_ext_host_ptr(c, flags, size, host_ptr);
+    }
+
     // CL_INVALID_BUFFER_SIZE if size is 0
     if size == 0 {
         return Err(CL_INVALID_BUFFER_SIZE);
-    }
-
-    if bit_check(flags, CL_MEM_EXT_HOST_PTR_QCOM) {
-        return create_buffer_ext_host_ptr(c, flags, size, host_ptr);
     }
 
     // ... or if size is greater than CL_DEVICE_MAX_MEM_ALLOC_SIZE for all devices in context,
@@ -425,23 +427,161 @@ fn create_buffer_ext_host_ptr(
     if host_ptr.is_null() {
         return Err(CL_INVALID_HOST_PTR);
     }
-    // SAFETY: the extension requires host_ptr to point to a cl_mem_ext_host_ptr.
+    let (fd, _) = ext_host_ptr_qcom(host_ptr)?;
+    let size = match size {
+        0 if !is_ion_qcom(host_ptr) => dmabuf_size(fd)?,
+        0 => return Err(CL_INVALID_BUFFER_SIZE),
+        s => s,
+    };
+
+    // The memory is the imported dma-buf itself; there is no separate host copy.
+    let flags = flags
+        & !cl_mem_flags::from(CL_MEM_EXT_HOST_PTR_QCOM | CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR);
+    Ok(MemBase::new_buffer_from_dmabuf(c, flags, size, fd)?.into_cl())
+}
+
+// cl_qcom_android_native_buffer_host_ptr / cl_qcom_android_ahardwarebuffer_host_ptr: the host_ptr struct is
+// cl_mem_ext_host_ptr followed by an ANativeWindowBuffer* / AHardwareBuffer*. The vendor driver wants
+// USE_HOST_PTR for ION / native buffers and size 0 (taken from the buffer) for AHardwareBuffers; both ways
+// are accepted here.
+const CL_MEM_ANDROID_AHARDWAREBUFFER_HOST_PTR_QCOM: cl_uint = 0x4119;
+
+#[repr(C)]
+struct AndroidBufferHostPtrQcom {
+    ext: cl_mem_ext_host_ptr,
+    ptr: *const c_void,
+}
+
+/// AHardwareBuffer_Desc (android/hardware_buffer.h)
+#[repr(C)]
+#[derive(Default)]
+struct AHardwareBufferDesc {
+    width: u32,
+    height: u32,
+    layers: u32,
+    format: u32,
+    usage: u64,
+    stride: u32,
+    rfu0: u32,
+    rfu1: u64,
+}
+
+fn is_ion_qcom(host_ptr: *mut c_void) -> bool {
+    // SAFETY: callers checked host_ptr is a non-NULL cl_mem_ext_host_ptr.
+    unsafe { (*host_ptr.cast::<cl_mem_ext_host_ptr>()).allocation_type == CL_MEM_ION_HOST_PTR_QCOM }
+}
+
+/// fd of the first plane of a native_handle_t (version, numFds, numInts, data[]): the gralloc dma-buf
+fn native_handle_fd(h: *const i32) -> CLResult<i32> {
+    // SAFETY: h is a native_handle_t from the Android buffer the app passed.
+    if h.is_null() || unsafe { *h.add(1) } < 1 {
+        return Err(CL_INVALID_HOST_PTR);
+    }
+    Ok(unsafe { *h.add(3) })
+}
+
+/// The dma-buf fd of a cl_qcom_ext_host_ptr import and, for Android buffers, the row stride in pixels.
+fn ext_host_ptr_qcom(host_ptr: *mut c_void) -> CLResult<(i32, Option<usize>)> {
+    if host_ptr.is_null() {
+        return Err(CL_INVALID_HOST_PTR);
+    }
+    // SAFETY: the extension requires host_ptr to point to a cl_mem_ext_host_ptr; allocation_type says
+    // which struct follows.
     let ext = unsafe { &*host_ptr.cast::<cl_mem_ext_host_ptr>() };
-    let fd = match ext.allocation_type {
+    let (fd, stride) = match ext.allocation_type {
         CL_MEM_ION_HOST_PTR_QCOM => {
-            // SAFETY: allocation_type says host_ptr is a cl_mem_ion_host_ptr.
-            unsafe { (*host_ptr.cast::<cl_mem_ion_host_ptr>()).ion_filedesc }
+            (unsafe { (*host_ptr.cast::<cl_mem_ion_host_ptr>()).ion_filedesc }, None)
+        }
+        CL_MEM_ANDROID_NATIVE_BUFFER_HOST_PTR_QCOM => {
+            let anb = unsafe { (*host_ptr.cast::<AndroidBufferHostPtrQcom>()).ptr };
+            if anb.is_null() {
+                return Err(CL_INVALID_HOST_PTR);
+            }
+            // ANativeWindowBuffer (system/window.h): stride (pixels) at 64, handle at 96
+            let stride = unsafe { *anb.byte_add(64).cast::<i32>() };
+            let handle = unsafe { *anb.byte_add(96).cast::<*const i32>() };
+            (native_handle_fd(handle)?, Some(stride as usize))
+        }
+        CL_MEM_ANDROID_AHARDWAREBUFFER_HOST_PTR_QCOM => {
+            let ahb = unsafe { (*host_ptr.cast::<AndroidBufferHostPtrQcom>()).ptr };
+            if ahb.is_null() {
+                return Err(CL_INVALID_HOST_PTR);
+            }
+            // libnativewindow is loaded in every process that has an AHardwareBuffer to pass
+            let sym = |n: &CStr| unsafe { libc_rust_gen::dlsym(ptr::null_mut(), n.as_ptr()) };
+            let (get_handle, describe) = (
+                sym(c"AHardwareBuffer_getNativeHandle"),
+                sym(c"AHardwareBuffer_describe"),
+            );
+            if get_handle.is_null() || describe.is_null() {
+                return Err(CL_INVALID_OPERATION);
+            }
+            // SAFETY: the NDK signatures of these two functions.
+            let get_handle: extern "C" fn(*const c_void) -> *const i32 =
+                unsafe { std::mem::transmute(get_handle) };
+            let describe: extern "C" fn(*const c_void, *mut AHardwareBufferDesc) =
+                unsafe { std::mem::transmute(describe) };
+            let mut desc = AHardwareBufferDesc::default();
+            describe(ahb, &mut desc);
+            (native_handle_fd(get_handle(ahb))?, Some(desc.stride as usize))
         }
         _ => return Err(CL_INVALID_VALUE),
     };
     if fd < 0 {
         return Err(CL_INVALID_HOST_PTR);
     }
+    Ok((fd, stride))
+}
 
-    // The memory is the imported dma-buf itself; there is no separate host copy.
+fn dmabuf_size(fd: i32) -> CLResult<usize> {
+    use std::io::Seek;
+    use std::os::fd::FromRawFd;
+    // SAFETY: fd is a valid dma-buf owned by the app; ManuallyDrop keeps it open.
+    let mut f = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+    let size = f.seek(std::io::SeekFrom::End(0)).map_err(|_| CL_INVALID_HOST_PTR)?;
+    Ok(size as usize)
+}
+
+/// A 2D image on imported memory (cl_qcom_ext_host_ptr): an image on the imported buffer, row pitch as
+/// given or, for Android buffers, from their stride. shortcut: 2D images only; others are rejected. The row
+/// pitch must meet freedreno's 64-pixel linear pitch alignment (gralloc strides do); the vendor accepts 64
+/// bytes, so a hand-picked ION pitch like 448 for 100 RGBA pixels fails here.
+fn create_image_ext_host_ptr_qcom(
+    context: cl_context,
+    properties: *const cl_mem_properties,
+    flags: cl_mem_flags,
+    image_format: *const cl_image_format,
+    image_desc: *const cl_image_desc,
+    host_ptr: *mut c_void,
+) -> CLResult<cl_mem> {
+    let (_, elem_size) = validate_image_format(image_format)?;
+    if image_desc.is_null() {
+        return Err(CL_INVALID_IMAGE_DESCRIPTOR);
+    }
+    // SAFETY: checked for NULL above.
+    let mut desc = unsafe { *image_desc };
+    if desc.image_type != CL_MEM_OBJECT_IMAGE2D || !unsafe { desc.anon_1.mem_object }.is_null() {
+        return Err(CL_INVALID_IMAGE_DESCRIPTOR);
+    }
+    let (_, stride) = ext_host_ptr_qcom(host_ptr)?;
+    if desc.image_row_pitch == 0 {
+        // the vendor wants the pitch for ION images
+        desc.image_row_pitch = stride.ok_or(CL_INVALID_IMAGE_DESCRIPTOR)? * elem_size as usize;
+    }
+    let c = Context::arc_from_raw(context)?;
+    let buf = create_buffer_ext_host_ptr(
+        c,
+        cl_mem_flags::from(CL_MEM_READ_WRITE | CL_MEM_EXT_HOST_PTR_QCOM),
+        desc.image_row_pitch * desc.image_height,
+        host_ptr,
+    )?;
+    desc.anon_1.mem_object = buf;
     let flags = flags
         & !cl_mem_flags::from(CL_MEM_EXT_HOST_PTR_QCOM | CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR);
-    Ok(MemBase::new_buffer_from_dmabuf(c, flags, size, fd)?.into_cl())
+    let res = create_image_with_properties(context, properties, flags, image_format, &desc, ptr::null_mut());
+    // the image holds its own reference to the buffer
+    Buffer::release(buf)?;
+    res
 }
 
 #[cl_entrypoint(clCreateBuffer)]
@@ -938,6 +1078,9 @@ fn create_image_with_properties(
         // SAFETY: both checked for NULL above.
         let (format, desc) = unsafe { (&*image_format, &*image_desc) };
         return create_nv12_qcom(context, properties, flags, format, desc, host_ptr);
+    }
+    if bit_check(flags, CL_MEM_EXT_HOST_PTR_QCOM) {
+        return create_image_ext_host_ptr_qcom(context, properties, flags, image_format, image_desc, host_ptr);
     }
 
     let c = Context::arc_from_raw(context)?;
