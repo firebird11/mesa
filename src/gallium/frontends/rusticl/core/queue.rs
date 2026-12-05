@@ -359,6 +359,30 @@ fn flush_events(
     CL_SUCCESS as cl_int
 }
 
+/// GPU START/END timestamps come from the GPU clock, QUEUED/SUBMIT from `get_timestamp`. Where those
+/// differ by a lot (freedreno on KGSL has no GPU clock read and falls back to the CPU clock; the GPU's
+/// always-on counter restarts when the GPU powers up), move the GPU times into the host clock: the last
+/// command of a just-finished batch ended right before its fence signalled, so host now - its GPU END is
+/// the offset plus the fence wake-up delay. `offset` keeps the smallest such sample of the queue (merged
+/// submits signal late together) until a sample disagrees by over a second (GPU clock restarted). That
+/// keeps the GPU spacing between commands and only errs late, so START >= SUBMIT still holds.
+fn align_profiling_clock(device: &Device, events: &[Arc<Event>], offset: &mut Option<i64>) {
+    let Some(gpu_end) = events.iter().rev().find_map(|e| e.profiled_gpu_end()) else {
+        return;
+    };
+    let sample = (device.screen().get_timestamp() as i64).wrapping_sub(gpu_end as i64);
+    // same clock already (within a second): keep the GPU's own values
+    if sample.unsigned_abs() <= 1_000_000_000 {
+        return;
+    }
+    let off = match *offset {
+        Some(o) if (sample - o).abs() < 1_000_000_000 => o.min(sample),
+        _ => sample,
+    };
+    *offset = Some(off);
+    events.iter().for_each(|e| e.set_profiling_host_offset(off));
+}
+
 fn flush_perfetto() {
     unsafe {
         util_perfetto_thread_flush();
@@ -510,6 +534,7 @@ impl Queue {
             _thrd_signal: thread::Builder::new()
                 .name("rusticl queue signal thread".into())
                 .spawn(move || {
+                    let mut clock_offset = None;
                     loop {
                         let (fence, events) = match rx_t2.try_recv() {
                             Ok((fence, events)) => (fence, events),
@@ -528,6 +553,7 @@ impl Queue {
 
                         let evs = events.iter();
                         if fence.wait() {
+                            align_profiling_clock(device, &events, &mut clock_offset);
                             evs.for_each(|e| e.signal());
                         } else {
                             evs.for_each(|e| e.set_user_status(CL_OUT_OF_RESOURCES));

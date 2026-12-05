@@ -19,6 +19,7 @@ use rusticl_opencl_gen::*;
 use std::collections::HashSet;
 use std::mem;
 use std::sync::atomic;
+use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::sync::Condvar;
@@ -69,6 +70,11 @@ trait Profiler: Send + Sync {
     ) -> CLResult<()>;
     fn get_time(&self, which: EventTimes) -> cl_ulong;
     fn mark_queued(&self, time: cl_ulong);
+    /// END in the GPU clock, for GPU timestamps that need moving to the host clock (see set_host_offset)
+    fn gpu_end(&self) -> Option<cl_ulong> {
+        None
+    }
+    fn set_host_offset(&self, _offset: i64) {}
 }
 
 struct DisabledProfiler {}
@@ -153,6 +159,8 @@ impl Profiler for CPUProfiler {
 struct GPUProfiler {
     time_queued: AtomicU64,
     time_submit: AtomicU64,
+    /// added to the GPU START/END timestamps to put them in the host clock QUEUED/SUBMIT use
+    host_offset: AtomicI64,
     res: PipeResourceOwned,
     dev: &'static Device,
 }
@@ -173,6 +181,7 @@ impl GPUProfiler {
         Ok(Self {
             time_queued: 0.into(),
             time_submit: 0.into(),
+            host_offset: 0.into(),
             dev: dev,
             res: res,
         })
@@ -232,13 +241,25 @@ impl Profiler for GPUProfiler {
         match which {
             EventTimes::Queued => self.time_queued.load(PROFILING_ORDERING),
             EventTimes::Submit => self.time_submit.load(PROFILING_ORDERING),
-            EventTimes::Start => self.read_timestamp_query(0),
-            EventTimes::End => self.read_timestamp_query(8),
+            EventTimes::Start => self
+                .read_timestamp_query(0)
+                .wrapping_add_signed(self.host_offset.load(PROFILING_ORDERING)),
+            EventTimes::End => self
+                .read_timestamp_query(8)
+                .wrapping_add_signed(self.host_offset.load(PROFILING_ORDERING)),
         }
     }
 
     fn mark_queued(&self, time: cl_ulong) {
         self.time_queued.store(time, PROFILING_ORDERING);
+    }
+
+    fn gpu_end(&self) -> Option<cl_ulong> {
+        Some(self.read_timestamp_query(8))
+    }
+
+    fn set_host_offset(&self, offset: i64) {
+        self.host_offset.store(offset, PROFILING_ORDERING);
     }
 }
 
@@ -538,6 +559,17 @@ impl Event {
         match &self.kind {
             EventImpl::GPUEvent(gpu) => &gpu.deps,
             EventImpl::UserEvent => &[],
+        }
+    }
+
+    /// END of a GPU-profiled command in the GPU clock
+    pub(super) fn profiled_gpu_end(&self) -> Option<cl_ulong> {
+        self.gpu_event().and_then(|gpu| gpu.profiling.gpu_end())
+    }
+
+    pub(super) fn set_profiling_host_offset(&self, offset: i64) {
+        if let Some(gpu) = self.gpu_event() {
+            gpu.profiling.set_host_offset(offset);
         }
     }
 
