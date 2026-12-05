@@ -211,7 +211,7 @@ unsafe impl CLInfo<cl_device_info> for cl_device_id {
                 v.write::<cl_uint>(16 * size_of::<cl_ulong>() as cl_uint)
             }
             // Android: the vendor driver's strings (B10); CL_DRIVER_VERSION still names Mesa
-            CL_DEVICE_NAME if cfg!(target_os = "android") => v.write::<&CStr>(c"QUALCOMM Adreno(TM)"),
+            CL_DEVICE_NAME if qcom_identity() => v.write::<&CStr>(c"QUALCOMM Adreno(TM)"),
             CL_DEVICE_NAME => v.write::<&CStr>(dev.screen().name()),
             CL_DEVICE_NATIVE_VECTOR_WIDTH_CHAR => v.write::<cl_uint>(1),
             CL_DEVICE_NATIVE_VECTOR_WIDTH_DOUBLE => v.write::<cl_uint>(dev.fp64_supported().into()),
@@ -369,10 +369,10 @@ unsafe impl CLInfo<cl_device_info> for cl_device_id {
             CL_DEVICE_UUID => v.write::<[cl_uchar; CL_UUID_SIZE as usize]>(
                 dev.screen().device_uuid().unwrap_or_default(),
             ),
-            CL_DEVICE_VENDOR if cfg!(target_os = "android") => v.write::<&CStr>(c"QUALCOMM"),
+            CL_DEVICE_VENDOR if qcom_identity() => v.write::<&CStr>(c"QUALCOMM"),
             CL_DEVICE_VENDOR => v.write::<&CStr>(dev.screen().device_vendor()),
             CL_DEVICE_VENDOR_ID => v.write::<cl_uint>(dev.vendor_id()),
-            CL_DEVICE_VERSION if cfg!(target_os = "android") => {
+            CL_DEVICE_VERSION if qcom_identity() => {
                 // "OpenCL 2.0 Adreno(TM) 640"; vendor libs (MACE, MNN) parse the model from it
                 let name = dev.screen().name().to_string_lossy();
                 let model: String = name.chars().filter(char::is_ascii_digit).collect();

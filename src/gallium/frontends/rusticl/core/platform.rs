@@ -167,6 +167,20 @@ fn load_env() {
     }
 }
 
+/// Android: report the vendor driver's identity (B10). On by default; off with
+/// RUSTICL_QCOM_IDENTITY=false or the property debug.mesa.rusticl.qcom.identity=false (vendor processes
+/// get no env), read once per process.
+pub fn qcom_identity() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| {
+        unsafe extern "C" {
+            fn debug_get_bool_option(name: *const std::ffi::c_char, dfault: bool) -> bool;
+        }
+        cfg!(target_os = "android")
+            && unsafe { debug_get_bool_option(c"RUSTICL_QCOM_IDENTITY".as_ptr(), true) }
+    });
+    *ON
+}
+
 /// Android keeps Mesa's disk caches off and has no directory every process may write, so pick one per
 /// process, never shared between apps and services: an app's own code_cache (cleared on app updates) or
 /// the camera service's /data/vendor/camera (camera-only; the camera provider builds most OpenCL source).

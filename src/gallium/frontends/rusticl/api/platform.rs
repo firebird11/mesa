@@ -25,7 +25,7 @@ unsafe impl CLInfo<cl_platform_info> for cl_platform_id {
             CL_PLATFORM_HOST_TIMER_RESOLUTION => v.write::<cl_ulong>(1),
             CL_PLATFORM_ICD_SUFFIX_KHR => v.write::<&CStr>(c"MESA"),
             // Android: the vendor driver's names (B10), vendor libs pick their OpenCL platform/GPU path by them
-            CL_PLATFORM_NAME if cfg!(target_os = "android") => v.write::<&CStr>(c"QUALCOMM Snapdragon(TM)"),
+            CL_PLATFORM_NAME if qcom_identity() => v.write::<&CStr>(c"QUALCOMM Snapdragon(TM)"),
             CL_PLATFORM_NAME => v.write::<&CStr>(c"rusticl"),
             CL_PLATFORM_NUMERIC_VERSION => v.write::<cl_version>(CLVersion::Cl3_1.into()),
             CL_PLATFORM_PROFILE => v.write::<&CStr>(c"FULL_PROFILE"),
@@ -54,7 +54,7 @@ unsafe impl CLInfo<cl_platform_info> for cl_platform_id {
                     &[]
                 })
             }
-            CL_PLATFORM_VENDOR if cfg!(target_os = "android") => v.write::<&CStr>(c"QUALCOMM"),
+            CL_PLATFORM_VENDOR if qcom_identity() => v.write::<&CStr>(c"QUALCOMM"),
             CL_PLATFORM_VENDOR => v.write::<&CStr>(c"Mesa/X.org"),
             // OpenCL<space><major_version.minor_version><space><platform-specific information>
             CL_PLATFORM_VERSION => v.write::<&CStr>(c"OpenCL 3.1 "),

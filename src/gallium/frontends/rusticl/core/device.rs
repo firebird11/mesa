@@ -584,7 +584,7 @@ impl DeviceBase {
         }
 
         // Android: report 2.0 like the vendor driver, vendor libs (MACE) reject device versions above 2.1
-        if cfg!(target_os = "android") {
+        if qcom_identity() {
             res = res.min(CLVersion::Cl2_0);
         }
 
