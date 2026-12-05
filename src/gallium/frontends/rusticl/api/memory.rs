@@ -918,6 +918,8 @@ fn create_image_with_properties(
     image_desc: *const cl_image_desc,
     host_ptr: *mut ::std::os::raw::c_void,
 ) -> CLResult<cl_mem> {
+    // cl_qcom_other_image: accepted when creating any image and changes nothing (vendor behavior)
+    flags &= !CL_MEM_OTHER_IMAGE_QCOM;
     if !image_desc.is_null() && unsafe { (*image_desc).image_type } == CL_MEM_OBJECT_WEIGHT_IMAGE_QCOM {
         return create_weight_image_qcom(context, properties, flags, image_format, image_desc, host_ptr);
     }
@@ -1007,6 +1009,31 @@ const CL_QCOM_P010: cl_channel_order = 0x413C;
 const CL_QCOM_P010_Y: cl_channel_order = 0x413D;
 const CL_QCOM_P010_UV: cl_channel_order = 0x413E;
 const CL_QCOM_UNORM_INT10: cl_channel_type = 0x415D;
+/// cl_qcom_other_image mem flag: lists the YUV formats in clGetSupportedImageFormats
+const CL_MEM_OTHER_IMAGE_QCOM: cl_mem_flags = 1 << 25;
+
+/// The Qualcomm YUV formats we can create, for clGetSupportedImageFormats with
+/// CL_MEM_OTHER_IMAGE_QCOM and 2D images. As the vendor: the YUV images themselves only for
+/// read-only access, their Y/UV planes for any access. shortcut: the vendor also lists TP10,
+/// compressed (UBWC) NV12/P010/TP10 and Bayer/MIPI formats (tools/clre/clfmts); add them here when
+/// they can be created.
+fn yuv_formats_qcom(access: cl_mem_flags) -> Vec<cl_image_format> {
+    let fmt = |order, dtype| cl_image_format {
+        image_channel_order: order,
+        image_channel_data_type: dtype,
+    };
+    let mut res = vec![
+        fmt(CL_QCOM_NV12_Y, CL_UNORM_INT8),
+        fmt(CL_QCOM_NV12_UV, CL_UNORM_INT8),
+        fmt(CL_QCOM_P010_Y, CL_QCOM_UNORM_INT10),
+        fmt(CL_QCOM_P010_UV, CL_QCOM_UNORM_INT10),
+    ];
+    if access == cl_mem_flags::from(CL_MEM_READ_ONLY) {
+        res.push(fmt(CL_QCOM_NV12, CL_UNORM_INT8));
+        res.push(fmt(CL_QCOM_P010, CL_QCOM_UNORM_INT10));
+    }
+    res
+}
 
 fn yuv_layout_qcom(w: usize, h: usize, bytes: usize) -> (usize, usize, usize) {
     let pitch = (w * bytes).next_multiple_of(128 * bytes);
@@ -1362,6 +1389,10 @@ fn get_supported_image_formats(
 ) -> CLResult<()> {
     let c = Context::ref_from_raw(context)?;
 
+    // cl_qcom_other_image: the flag adds the Qualcomm YUV formats to the list
+    let other_image = bit_check(flags, CL_MEM_OTHER_IMAGE_QCOM);
+    let flags = flags & !CL_MEM_OTHER_IMAGE_QCOM;
+
     // CL_INVALID_VALUE if flags
     validate_mem_flags(flags, MemFlagValidationType::Plain)?;
 
@@ -1377,6 +1408,9 @@ fn get_supported_image_formats(
 
     let mut res = Vec::<cl_image_format>::new();
     let filtered_flags = filter_image_access_flags(flags);
+    if other_image && image_type == CL_MEM_OBJECT_IMAGE2D {
+        res.extend(yuv_formats_qcom(filtered_flags));
+    }
     for dev in &c.devs {
         for f in &dev.formats {
             let s = f.1.get(&image_type).unwrap_or(&0);
