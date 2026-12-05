@@ -40,6 +40,8 @@ use std::num::NonZeroU64;
 use std::ops::Deref;
 use std::os::raw::c_void;
 use std::ptr;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -174,6 +176,9 @@ pub struct ResourceAllocation {
     hostptr_devs: Vec<ResourceValidityEntity>,
     // this might be non zero for dma-buf imported resources
     offset: usize,
+    /// Nothing wrote the content since creation (no host data, no write access yet): maps can skip
+    /// reading it back. Only set for images, see `Allocation::mark_fresh`.
+    fresh: AtomicBool,
 }
 
 impl ResourceAllocation {
@@ -219,6 +224,9 @@ impl ResourceAllocation {
     /// TODO: add a map function to return a mapping to the resource of one device the data is valid
     ///       on instead of migrating if the user would simply map the resource anyway.
     fn get_res_for_access(&self, ctx: &QueueContext, rw: RWFlags) -> CLResult<&PipeResourceOwned> {
+        if matches!(rw, RWFlags::WR | RWFlags::RW) {
+            self.fresh.store(false, Ordering::Relaxed);
+        }
         let dev = ctx.dev;
         let dev_entity = ResourceValidityEntity::Device(dev);
         let to_res = self.res.get(dev).ok_or(CL_OUT_OF_HOST_MEMORY)?;
@@ -479,7 +487,20 @@ impl Allocation {
             host_ptr: host_ptr as usize,
             hostptr_devs: hostptr_devs,
             offset: offset,
+            fresh: AtomicBool::new(false),
         })
+    }
+
+    /// Marks a newly created allocation without initial data as never written.
+    fn mark_fresh(&self) {
+        if let Self::Resource(res) = self {
+            res.fresh.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// True if nothing wrote the content since creation (it's undefined), see `mark_fresh`.
+    fn is_fresh(&self) -> bool {
+        matches!(self, Self::Resource(res) if res.fresh.load(Ordering::Relaxed))
     }
 
     fn new_sub(mem: Mem, offset: usize) -> Self {
@@ -1064,7 +1085,11 @@ impl MemBase {
                 host_ptr = ptr::null_mut()
             }
 
-            Allocation::new(texture?, 0, host_ptr)
+            let alloc = Allocation::new(texture?, 0, host_ptr);
+            if host_ptr.is_null() && !bit_check(flags, CL_MEM_COPY_HOST_PTR) {
+                alloc.mark_fresh();
+            }
+            alloc
         };
 
         let pipe_format = image_format.to_pipe_format().unwrap();
@@ -2151,6 +2176,31 @@ impl Image {
 
         let row_pitch = self.image_desc.row_pitch()? as usize;
         let slice_pitch = self.image_desc.slice_pitch();
+
+        // Never written: the content is undefined, so don't read it back from GPU memory (uncached,
+        // slow to read: apps filling new images through CL_MAP_WRITE maps pay ~3 ms per MB).
+        // Zeroes match what reading the fresh allocation returned.
+        if self.alloc.is_fresh() {
+            let pixel_size = self.image_format.pixel_size().unwrap() as usize;
+            let region = &mapping.region;
+            let (rows, slices) = if self.mem_type == CL_MEM_OBJECT_IMAGE1D_ARRAY {
+                (1, region[1])
+            } else {
+                (region[1], region[2])
+            };
+            for z in 0..slices {
+                for y in 0..rows {
+                    // SAFETY: the mapping covers region rows/slices at these pitches (see `map`)
+                    unsafe {
+                        ptr.as_ptr()
+                            .cast::<u8>()
+                            .add(z * slice_pitch + y * row_pitch)
+                            .write_bytes(0, region[0] * pixel_size);
+                    }
+                }
+            }
+            return Ok(());
+        }
 
         self.read(
             ptr,
