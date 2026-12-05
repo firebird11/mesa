@@ -583,6 +583,11 @@ impl DeviceBase {
             res = CLVersion::Cl1_0;
         }
 
+        // Android: report 2.0 like the vendor driver, vendor libs (MACE) reject device versions above 2.1
+        if cfg!(target_os = "android") {
+            res = res.min(CLVersion::Cl2_0);
+        }
+
         if let Some(val) = Self::parse_env_version() {
             res = val;
         }
