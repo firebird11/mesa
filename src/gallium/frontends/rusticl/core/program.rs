@@ -116,6 +116,40 @@ impl ProgramBuild {
         self.dev_build(dev).spirv.as_ref().map(|s| s.args(kernel))
     }
 
+    /// Builds the kernels of a Qualcomm program binary from the binary alone (no SPIR-V).
+    fn build_native(&mut self, devs: &[&'static Device], qcom: &QcomProgram) {
+        let mut kernels: Vec<_> = qcom
+            .kernels
+            .iter()
+            .filter_map(|k| CString::new(k.name.as_str()).ok())
+            .collect();
+        kernels.sort();
+        kernels.dedup();
+
+        for &dev in devs {
+            let built: Vec<_> = kernels
+                .iter()
+                .map(|name| {
+                    let kernel = qcom.kernel(name.to_str().unwrap()).unwrap();
+                    (name.clone(), native_kernel_build(dev, qcom, kernel))
+                })
+                .collect();
+            let build = self.dev_build_mut(dev);
+            build.status = CL_BUILD_SUCCESS as cl_build_status;
+            build.bin_type = CL_PROGRAM_BINARY_TYPE_EXECUTABLE;
+            let mut infos = Vec::new();
+            for (name, res) in built {
+                build.kernels.insert(name.clone(), Arc::new(res.nir_kernel_builds));
+                infos.push((name, res.kernel_info));
+            }
+            // the same for every device: it only depends on the binary
+            for (name, info) in infos {
+                self.kernel_info.insert(name, Arc::new(info));
+            }
+        }
+        self.kernels = kernels;
+    }
+
     fn rebuild_kernels(&mut self, devs: &[&'static Device], is_src: bool) {
         let mut kernels: Vec<_> = self
             .builds_by_device
@@ -714,6 +748,9 @@ impl Program {
 
         self.devs.iter().map(move |&device| {
             let info = lock.dev_build(device);
+            if let Some(q) = &lock.qcom {
+                return q.bin.len();
+            }
 
             info.spirv.as_ref().map_or(0, |s| {
                 s.to_bin().len() + device.screen().name().to_bytes().len() + BIN_HEADER_SIZE
@@ -734,6 +771,13 @@ impl Program {
             }
 
             let info = lock.dev_build(d);
+
+            // a Qualcomm binary goes back out as it came in (from_qcom_bin takes it again)
+            if let Some(q) = &lock.qcom {
+                // SAFETY: the app sized the buffer from bin_sizes
+                unsafe { ptr::copy_nonoverlapping(q.bin.as_ptr(), ptr.cast::<u8>(), q.bin.len()) };
+                continue;
+            }
 
             // no spirv means nothing to write
             let Some(spirv) = info.spirv.as_ref() else {
@@ -1214,7 +1258,13 @@ fn create_build_closure(
             build_info.kernels = memo.kernels.clone();
         }
 
-        for &device in devices.iter().filter(|_| memo.is_none()) {
+        // Qualcomm binaries need no compile: kernels come straight from the binary
+        let native = build_info
+            .qcom
+            .clone()
+            .filter(|_| !is_lib && !Platform::dbg().qcom_stub);
+
+        for &device in devices.iter().filter(|_| memo.is_none() && native.is_none()) {
             if !program.do_compile(device, &options, &[], &mut build_info) {
                 continue;
             }
@@ -1238,7 +1288,11 @@ fn create_build_closure(
         }
 
         if memo.is_none() {
-            build_info.rebuild_kernels(&devices, program.is_src());
+            if let Some(q) = &native {
+                build_info.build_native(&devices, q);
+            } else {
+                build_info.rebuild_kernels(&devices, program.is_src());
+            }
 
             let ok = devices.iter().all(|d| {
                 build_info.builds_by_device[d].status == CL_BUILD_SUCCESS as cl_build_status

@@ -542,50 +542,9 @@ impl NirKernelBuild {
 
         let nir_or_cso = if let Some((prog, kernel)) = native {
             // Precompiled Qualcomm kernel: the stub only provides the argument layout.
-            let args: Vec<_> = kernel
-                .args
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| !matches!(a.kind, QcomArgKind::Image | QcomArgKind::ImageWrite))
-                .map(|(i, a)| {
-                    let live = out.compiled_args.iter().find(|c| {
-                        c.kind == CompiledKernelArgType::APIArg(i) && !c.dead
-                    });
-                    pipe_qcom_native_arg {
-                        input_offset: live.map_or(0, |c| c.offset as u32),
-                        size: if live.is_some() { a.size } else { 0 },
-                        const_dword: a.const_dword,
-                        kind: match a.kind {
-                            QcomArgKind::Scalar => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_SCALAR as u32,
-                            QcomArgKind::Global => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_GLOBAL as u32,
-                            QcomArgKind::Struct => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_STRUCT as u32,
-                            QcomArgKind::Image | QcomArgKind::ImageWrite => unreachable!(),
-                        },
-                    }
-                })
-                .collect();
-            let native = pipe_qcom_native_cs {
-                magic: PIPE_QCOM_NATIVE_MAGIC,
-                isa: kernel.isa.as_ptr(),
-                isa_instrs: kernel.isa.len() as u32,
-                wgid_regid: prog.wgid_regid,
-                wgsize_regid: prog.wgsize_regid,
-                wgoffset_regid: prog.wgoffset_regid,
-                localid_regid: prog.localid_regid,
-                num_lits: prog.lits.len() as u32,
-                lits: prog.lits.as_ptr(),
-                num_args: args.len() as u32,
-                args: args.as_ptr(),
-                input_size: out.input_size,
-                num_images: kernel.args.iter().filter(|a| a.kind == QcomArgKind::Image).count() as u32,
-                num_uavs: kernel.args.iter().filter(|a| a.kind == QcomArgKind::ImageWrite).count() as u32,
-                full_regs: kernel.regs.0,
-                half_regs: kernel.regs.1,
-                branchstack: kernel.regs.2,
-            };
-            // SAFETY: the driver copies what it needs; same sharing rules as NIR CSOs.
-            KernelDevStateVariant::Cso(unsafe { SharedCSOWrapper::new_native(dev, &native) })
+            Self::native_cso(dev, prog, kernel, &out.compiled_args, out.input_size)
         } else if dev.shareable_shaders() {
+
             // SAFETY: The device supports shareable shaders, upholding the
             // safety requirements of `SharedCSOWrapper`.
             let cso = unsafe { SharedCSOWrapper::new(dev, &out.nir) };
@@ -603,6 +562,79 @@ impl NirKernelBuild {
             input_size: out.input_size,
             printf_info: printf_info,
             compiled_args: out.compiled_args,
+        }
+    }
+
+    /// The CSO of a precompiled Qualcomm kernel; `compiled_args` gives each API arg's offset in the
+    /// kernel input.
+    fn native_cso(
+        dev: &'static Device,
+        prog: &QcomProgram,
+        kernel: &QcomKernel,
+        compiled_args: &[CompiledKernelArg],
+        input_size: u32,
+    ) -> KernelDevStateVariant {
+        let args: Vec<_> = kernel
+            .args
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !matches!(a.kind, QcomArgKind::Image | QcomArgKind::ImageWrite))
+            .map(|(i, a)| {
+                let live = compiled_args.iter().find(|c| {
+                    c.kind == CompiledKernelArgType::APIArg(i) && !c.dead
+                });
+                pipe_qcom_native_arg {
+                    input_offset: live.map_or(0, |c| c.offset as u32),
+                    size: if live.is_some() { a.size } else { 0 },
+                    const_dword: a.const_dword,
+                    kind: match a.kind {
+                        QcomArgKind::Scalar => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_SCALAR as u32,
+                        QcomArgKind::Global => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_GLOBAL as u32,
+                        QcomArgKind::Struct => pipe_qcom_native_arg_kind::PIPE_QCOM_NATIVE_ARG_STRUCT as u32,
+                        QcomArgKind::Image | QcomArgKind::ImageWrite => unreachable!(),
+                    },
+                }
+            })
+            .collect();
+        let native = pipe_qcom_native_cs {
+            magic: PIPE_QCOM_NATIVE_MAGIC,
+            isa: kernel.isa.as_ptr(),
+            isa_instrs: kernel.isa.len() as u32,
+            wgid_regid: prog.wgid_regid,
+            wgsize_regid: prog.wgsize_regid,
+            wgoffset_regid: prog.wgoffset_regid,
+            localid_regid: prog.localid_regid,
+            num_lits: prog.lits.len() as u32,
+            lits: prog.lits.as_ptr(),
+            num_args: args.len() as u32,
+            args: args.as_ptr(),
+            input_size: input_size,
+            num_images: kernel.args.iter().filter(|a| a.kind == QcomArgKind::Image).count() as u32,
+            num_uavs: kernel.args.iter().filter(|a| a.kind == QcomArgKind::ImageWrite).count() as u32,
+            full_regs: kernel.regs.0,
+            half_regs: kernel.regs.1,
+            branchstack: kernel.regs.2,
+        };
+        // SAFETY: the driver copies what it needs; same sharing rules as NIR CSOs.
+        KernelDevStateVariant::Cso(unsafe { SharedCSOWrapper::new_native(dev, &native) })
+    }
+
+    /// Build of a precompiled Qualcomm kernel without a stub: nothing but the native CSO.
+    fn new_native(
+        dev: &'static Device,
+        prog: &QcomProgram,
+        kernel: &QcomKernel,
+        compiled_args: Vec<CompiledKernelArg>,
+        input_size: u32,
+    ) -> Self {
+        NirKernelBuild {
+            nir_or_cso: Self::native_cso(dev, prog, kernel, &compiled_args, input_size),
+            native: true,
+            constant_buffer: None,
+            shared_size: 0,
+            input_size: input_size,
+            printf_info: None,
+            compiled_args: compiled_args,
         }
     }
 
@@ -1389,6 +1421,108 @@ impl SPIRVToNirResult {
                 blob_write_uint8(blob, 0);
             },
         }
+    }
+}
+
+/// Size of a by-value argument as OpenCL C lays it out (3-component vectors take 4).
+fn qcom_value_size(a: &QcomArg) -> u16 {
+    if a.kind == QcomArgKind::Struct {
+        return a.size.max(1) as u16;
+    }
+    let t = a.type_name.as_str();
+    let base = t.trim_end_matches(|c: char| c.is_ascii_digit());
+    let n: u16 = t[base.len()..].parse().unwrap_or(1);
+    let elem = match base {
+        "char" | "uchar" => 1,
+        "short" | "ushort" | "half" => 2,
+        "int" | "uint" | "float" => 4,
+        _ => 8,
+    };
+    elem * if n == 3 { 4 } else { n }
+}
+
+/// Kernel info and build of a precompiled Qualcomm kernel taken straight from the binary, without
+/// compiling a stub: the native ISA reads only the API args (from the kernel input offsets laid
+/// out here, see `pipe_qcom_native_arg`) and the images (bound in order among the read images and
+/// among the write images), so neither SPIR-V nor NIR is needed.
+pub(super) fn native_kernel_build(
+    dev: &'static Device,
+    prog: &QcomProgram,
+    kernel: &QcomKernel,
+) -> SPIRVToNirResult {
+    let mut args = Vec::new();
+    let mut compiled_args = Vec::new();
+    let (mut input, mut textures, mut images) = (0usize, 0usize, 0usize);
+    for (i, a) in kernel.args.iter().enumerate() {
+        let (kind, access, address, offset) = match a.kind {
+            QcomArgKind::Image => {
+                textures += 1;
+                (
+                    KernelArgType::Texture,
+                    clc_kernel_arg_access_qualifier::CLC_KERNEL_ARG_ACCESS_READ,
+                    clc_kernel_arg_address_qualifier::CLC_KERNEL_ARG_ADDRESS_GLOBAL,
+                    textures - 1,
+                )
+            }
+            QcomArgKind::ImageWrite => {
+                images += 1;
+                (
+                    KernelArgType::Image,
+                    clc_kernel_arg_access_qualifier::CLC_KERNEL_ARG_ACCESS_WRITE,
+                    clc_kernel_arg_address_qualifier::CLC_KERNEL_ARG_ADDRESS_GLOBAL,
+                    images - 1,
+                )
+            }
+            QcomArgKind::Global | QcomArgKind::Scalar | QcomArgKind::Struct => {
+                let (kind, size, address) = if a.kind == QcomArgKind::Global {
+                    (
+                        KernelArgType::MemGlobal,
+                        dev.address_bits() as usize / 8,
+                        clc_kernel_arg_address_qualifier::CLC_KERNEL_ARG_ADDRESS_GLOBAL,
+                    )
+                } else {
+                    let size = qcom_value_size(a);
+                    (
+                        KernelArgType::Constant(size),
+                        size as usize,
+                        clc_kernel_arg_address_qualifier::CLC_KERNEL_ARG_ADDRESS_PRIVATE,
+                    )
+                };
+                let offset = input.next_multiple_of(size.next_power_of_two().min(16));
+                input = offset + size;
+                (kind, clc_kernel_arg_access_qualifier(0), address, offset)
+            }
+        };
+        args.push(KernelArg {
+            spirv: spirv::SPIRVKernelArg {
+                name: CString::new(a.name.as_str()).unwrap_or_default(),
+                type_name: CString::new(a.type_name.as_str()).unwrap_or_default(),
+                access_qualifier: access,
+                address_qualifier: address,
+                type_qualifier: clc_kernel_arg_type_qualifier(0),
+            },
+            kind: kind,
+            dead: false,
+        });
+        compiled_args.push(CompiledKernelArg {
+            kind: CompiledKernelArgType::APIArg(i),
+            offset: offset,
+            dead: false,
+        });
+    }
+
+    let input_size = input.next_multiple_of(16) as u32;
+    let build = NirKernelBuild::new_native(dev, prog, kernel, compiled_args, input_size);
+    SPIRVToNirResult {
+        kernel_info: KernelInfo {
+            args: args,
+            attributes_string: String::new(),
+            work_group_size: [0; 3],
+            work_group_size_hint: [0; 3],
+            subgroup_size: 0,
+            num_subgroups: 0,
+        },
+        nir_kernel_builds: NirKernelBuilds::new(build, None),
     }
 }
 

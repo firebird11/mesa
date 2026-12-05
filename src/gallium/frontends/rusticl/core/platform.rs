@@ -73,6 +73,8 @@ pub struct PlatformDebug {
     pub program: bool,
     /// run Qualcomm accelerated image built-ins in software instead of the texture unit
     pub qcom_sw_image_ops: bool,
+    /// build Qualcomm program binaries through a compiled OpenCL C stub (the old, slow path)
+    pub qcom_stub: bool,
     pub reuse_context: bool,
     pub sync_every_event: bool,
     pub validate_spirv: bool,
@@ -110,6 +112,7 @@ static mut PLATFORM_DBG: PlatformDebug = PlatformDebug {
     perf: PerfDebugLevel::None,
     program: false,
     qcom_sw_image_ops: false,
+    qcom_stub: false,
     reuse_context: true,
     sync_every_event: false,
     validate_spirv: false,
@@ -135,6 +138,7 @@ fn load_env() {
                 "perfspam" => debug.perf = PerfDebugLevel::Spam,
                 "program" => debug.program = true,
                 "qcom_sw_image_ops" => debug.qcom_sw_image_ops = true,
+                "qcom_stub" => debug.qcom_stub = true,
                 "sync" => debug.sync_every_event = true,
                 "validate" => debug.validate_spirv = true,
                 "" => (),

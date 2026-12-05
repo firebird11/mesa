@@ -58,6 +58,8 @@ pub struct QcomKernel {
 }
 
 pub struct QcomProgram {
+    /// the binary itself, returned for CL_PROGRAM_BINARIES
+    pub bin: Vec<u8>,
     /// hash of the binary, keys the per-process build memo (see `program.rs`)
     pub hash: u64,
     pub kernels: Vec<QcomKernel>,
@@ -289,6 +291,7 @@ impl QcomProgram {
         std::hash::Hash::hash(b, &mut hasher);
 
         Some(Self {
+            bin: b.to_vec(),
             hash: std::hash::Hasher::finish(&hasher),
             kernels: kernels,
             lits: lits,
