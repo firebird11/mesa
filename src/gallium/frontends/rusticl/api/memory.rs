@@ -433,6 +433,11 @@ fn create_buffer_ext_host_ptr(
         0 => return Err(CL_INVALID_BUFFER_SIZE),
         s => s,
     };
+    // The resource must not reach past the dma-buf: neither the importer nor the CPU mapping
+    // (which covers only the dma-buf) check it.
+    if dmabuf_size(fd).is_ok_and(|avail| size > avail) {
+        return Err(CL_INVALID_BUFFER_SIZE);
+    }
 
     // The memory is the imported dma-buf itself; there is no separate host copy.
     let flags = flags
@@ -566,13 +571,20 @@ fn create_image_ext_host_ptr_qcom(
     let (_, stride) = ext_host_ptr_qcom(host_ptr)?;
     if desc.image_row_pitch == 0 {
         // the vendor wants the pitch for ION images
-        desc.image_row_pitch = stride.ok_or(CL_INVALID_IMAGE_DESCRIPTOR)? * elem_size as usize;
+        desc.image_row_pitch = stride
+            .ok_or(CL_INVALID_IMAGE_DESCRIPTOR)?
+            .checked_mul(elem_size as usize)
+            .ok_or(CL_INVALID_IMAGE_DESCRIPTOR)?;
     }
+    let buf_size = desc
+        .image_row_pitch
+        .checked_mul(desc.image_height)
+        .ok_or(CL_INVALID_IMAGE_SIZE)?;
     let c = Context::arc_from_raw(context)?;
     let buf = create_buffer_ext_host_ptr(
         c,
         cl_mem_flags::from(CL_MEM_READ_WRITE | CL_MEM_EXT_HOST_PTR_QCOM),
-        desc.image_row_pitch * desc.image_height,
+        buf_size,
         host_ptr,
     )?;
     desc.anon_1.mem_object = buf;
