@@ -47,7 +47,10 @@ static void
 kgsl_bo_dmabuf_sync(struct fd_bo *bo, uint64_t flags)
 {
     struct kgsl_bo *kgsl_bo = to_kgsl_bo(bo);
-    if (kgsl_bo->bo_type != KGSL_BO_IMPORT || kgsl_bo->import_fd < 0)
+    /* protected buffers: no CPU access, so nothing to maintain; cache
+     * maintenance on them can fault depending on the heap */
+    if (kgsl_bo->bo_type != KGSL_BO_IMPORT || kgsl_bo->import_fd < 0 ||
+        kgsl_bo->secure)
         return;
     struct dma_buf_sync sync = { .flags = flags };
     while (ioctl(kgsl_bo->import_fd, DMA_BUF_IOCTL_SYNC, &sync) == -1 &&
