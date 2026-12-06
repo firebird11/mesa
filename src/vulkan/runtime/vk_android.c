@@ -1187,11 +1187,21 @@ get_ahb_buffer_format_properties2(
 
    /* "Buffer must be a valid Android hardware buffer object with at least
     * one of the AHARDWAREBUFFER_USAGE_GPU_* usage flags."
+    *
+    * HWUI does not hold to this: a TextureView/ImageReader consumer can hand
+    * it buffers allocated for a video encoder and the CPU only (e.g. YCbCr
+    * 4:2:0 with CPU_READ_OFTEN | VIDEO_ENCODE), and it aborts the app when
+    * the properties query fails ("Invalid GrBackendFormat"). The vendor
+    * driver accepts such buffers; every gralloc buffer here is GPU-addressable
+    * memory, so only warn.
     */
    if (!gpu_usage) {
-      mesa_loge("AHB (format=%u,usage=0x%" PRIx64 ") has no GPU usage",
-                desc.format, desc.usage);
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+      static bool warned;
+      if (!warned) {
+         mesa_logw("AHB (format=%u,usage=0x%" PRIx64 ") has no GPU usage, "
+                   "importing anyway", desc.format, desc.usage);
+         warned = true;
+      }
    }
 
    /* No known gralloc implementations currently allocate with a
