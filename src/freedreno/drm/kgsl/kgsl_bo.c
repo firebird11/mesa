@@ -79,6 +79,17 @@ kgsl_bo_cpu_prep(struct fd_bo *bo, struct fd_pipe *pipe, uint32_t op)
     return 0;
 }
 
+/* Give back a KGSL id that never made it into an fd_bo. */
+static void
+kgsl_free_id(struct fd_device *dev, uint32_t id)
+{
+    struct kgsl_gpumem_free_id req = {
+        .id = id,
+    };
+
+    kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
+}
+
 void
 kgsl_bo_close_handle(struct fd_bo *bo)
 {
@@ -232,8 +243,10 @@ kgsl_bo_import_dmabuf(struct fd_device *dev, int fd, bool secure)
     }
 
     bo = fd_bo_from_handle(dev, req.id, 0);
-    if (!bo)
+    if (!bo) {
+        kgsl_free_id(dev, req.id);
         return NULL;
+    }
 
     struct kgsl_bo *kgsl_bo = to_kgsl_bo(bo);
     kgsl_bo->bo_type = KGSL_BO_IMPORT;
@@ -359,6 +372,7 @@ kgsl_bo_new(struct fd_device *dev, uint32_t size, uint32_t flags)
     bo = kgsl_bo_from_handle(dev, size, req.id);
     if (!bo) {
         ERROR_MSG("Failed to allocate buffer object");
+        kgsl_free_id(dev, req.id);
         return NULL;
     }
 
