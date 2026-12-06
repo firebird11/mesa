@@ -506,6 +506,7 @@ FreedrenoDriver::kgsl_get_counters()
 {
    kgsl_put_counters();
    kgsl_perfcounter_was_on = kgsl_set_perfcounter(true);
+   kgsl_perfcounter_switched = true;
 
    for (const auto &countable : countables) {
       struct kgsl_perfcounter_read_group read = {};
@@ -537,8 +538,12 @@ FreedrenoDriver::kgsl_get_counters()
 void
 FreedrenoDriver::kgsl_put_counters()
 {
-   if (!kgsl_reads.empty() && !kgsl_perfcounter_was_on)
+   /* Restore the switch even when no counter could be reserved: it was
+    * turned on in kgsl_get_counters() either way.
+    */
+   if (kgsl_perfcounter_switched && !kgsl_perfcounter_was_on)
       kgsl_set_perfcounter(false);
+   kgsl_perfcounter_switched = false;
 
    for (const auto &read : kgsl_reads) {
       struct kgsl_perfcounter_put put = {};

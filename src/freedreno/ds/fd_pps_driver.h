@@ -79,6 +79,7 @@ private:
     */
    bool kgsl = false;
    bool kgsl_perfcounter_was_on = false;
+   bool kgsl_perfcounter_switched = false;
    std::vector<struct kgsl_perfcounter_read_group> kgsl_reads;
    void kgsl_get_counters();
    void kgsl_put_counters();
