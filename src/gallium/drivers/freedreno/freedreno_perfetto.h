@@ -77,6 +77,8 @@ static const struct {
  */
 struct fd_perfetto_state {
    uint64_t start_ts[NUM_STAGES];
+   /* CPU time (BOOTTIME) the last emitted stage of this context ended at */
+   uint64_t last_end_ns;
 
    /*
     * Surface state for the renderpass:

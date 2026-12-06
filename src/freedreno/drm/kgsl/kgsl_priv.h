@@ -59,6 +59,8 @@ struct kgsl_pipe {
     simple_mtx_t sync_lock;
     uint32_t sync_ctx_id;
     struct fd_bo *sync_bo;
+    uint32_t sync_pending_ts; /* last sync submit, 0 once retired */
+    bool sync_broken;         /* KGSL refused the context or profiling: stop asking */
 };
 FD_DEFINE_CAST(fd_pipe, kgsl_pipe);
 

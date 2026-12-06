@@ -284,10 +284,15 @@ kgsl_pipe_timestamp_sync(struct kgsl_pipe *kgsl_pipe, uint64_t *value)
 
     simple_mtx_lock(&kgsl_pipe->sync_lock);
 
+    if (kgsl_pipe->sync_broken)
+        goto out;
+
     if (!kgsl_pipe->sync_bo) {
         struct kgsl_drawctxt_create req = { .flags = KGSL_PIPE_CTX_FLAGS };
-        if (kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req))
+        if (kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req)) {
+            kgsl_pipe->sync_broken = true;
             goto out;
+        }
         kgsl_pipe->sync_ctx_id = req.drawctxt_id;
         kgsl_pipe->sync_bo = fd_bo_new(dev, 4096, FD_BO_CACHED_COHERENT, "kgsl-ts");
         if (!kgsl_pipe->sync_bo || !fd_bo_map(kgsl_pipe->sync_bo)) {
@@ -296,10 +301,25 @@ kgsl_pipe_timestamp_sync(struct kgsl_pipe *kgsl_pipe, uint64_t *value)
             if (kgsl_pipe->sync_bo)
                 fd_bo_del(kgsl_pipe->sync_bo);
             kgsl_pipe->sync_bo = NULL;
+            kgsl_pipe->sync_broken = true;
             goto out;
         }
         /* pkt7 CP_NOP, no payload */
         ((uint32_t *)fd_bo_map(kgsl_pipe->sync_bo))[0] = 0x70108000;
+    }
+
+    /* An earlier submit that timed out may still write the profiling buffer:
+     * don't reuse it until that one has retired.
+     */
+    if (kgsl_pipe->sync_pending_ts) {
+        struct kgsl_device_waittimestamp_ctxtid wait = {
+            .context_id = kgsl_pipe->sync_ctx_id,
+            .timestamp = kgsl_pipe->sync_pending_ts,
+            .timeout = 0,
+        };
+        if (kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID, &wait))
+            goto out;
+        kgsl_pipe->sync_pending_ts = 0;
     }
 
     struct fd_bo *bo = kgsl_pipe->sync_bo;
@@ -312,6 +332,7 @@ kgsl_pipe_timestamp_sync(struct kgsl_pipe *kgsl_pipe, uint64_t *value)
         .gpuaddr = bo->iova,
         .size = 4,
         .flags = KGSL_CMDLIST_IB,
+        .id = bo->handle,
     };
     struct kgsl_command_object obj = {
         .offset = prof_off,
@@ -332,8 +353,11 @@ kgsl_pipe_timestamp_sync(struct kgsl_pipe *kgsl_pipe, uint64_t *value)
     };
     if (kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_GPU_COMMAND, &submit)) {
         ERROR_MSG("timestamp submit failed: %s", strerror(errno));
+        if (errno == EINVAL)
+            kgsl_pipe->sync_broken = true;
         goto out;
     }
+    kgsl_pipe->sync_pending_ts = submit.timestamp;
 
     struct kgsl_device_waittimestamp_ctxtid wait = {
         .context_id = kgsl_pipe->sync_ctx_id,
@@ -344,11 +368,16 @@ kgsl_pipe_timestamp_sync(struct kgsl_pipe *kgsl_pipe, uint64_t *value)
         ERROR_MSG("timestamp wait failed: %s", strerror(errno));
         goto out;
     }
+    kgsl_pipe->sync_pending_ts = 0;
     if (!prof->gpu_ticks_queued) {
         ERROR_MSG("timestamp submit has no profiling data");
         goto out;
     }
 
+    /* shortcut: a CLOCK_REALTIME step (network time) between KGSL's sample
+     * and this read shifts one sync by the step; rare, and the next sync
+     * corrects it.
+     */
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     int64_t since_ns = (now.tv_sec - (int64_t)prof->wall_clock_s) * 1000000000ll +
@@ -527,6 +556,14 @@ kgsl_pipe_destroy(struct fd_pipe *pipe)
     fd_pipe_sp_ringpool_fini(pipe);
     kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &req);
     if (kgsl_pipe->sync_bo) {
+        if (kgsl_pipe->sync_pending_ts) {
+            struct kgsl_device_waittimestamp_ctxtid wait = {
+                .context_id = kgsl_pipe->sync_ctx_id,
+                .timestamp = kgsl_pipe->sync_pending_ts,
+                .timeout = 1000,
+            };
+            kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID, &wait);
+        }
         struct kgsl_drawctxt_destroy ts_req = { .drawctxt_id = kgsl_pipe->sync_ctx_id };
         kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &ts_req);
         fd_bo_del(kgsl_pipe->sync_bo);

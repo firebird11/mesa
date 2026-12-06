@@ -25,7 +25,11 @@ static uint64_t sync_gpu_ts;
  * GPU powers up (KGSL on a6xx), which a raw-GPU-time clock would not be.
  */
 static int64_t gpu_ts_offset;
-static uint64_t sync_cpu_ts;
+/* The offset before the last GPU counter restart: stages that ran before the
+ * restart but are processed after it need this one.
+ */
+static int64_t prev_gpu_ts_offset;
+static bool have_offset;
 static simple_mtx_t clock_sync_mtx = SIMPLE_MTX_INITIALIZER;
 
 struct FdRenderpassTraits : public perfetto::DefaultDataSourceTraits {
@@ -105,8 +109,10 @@ stage_start(struct pipe_context *pctx, uint64_t ts_ns, enum fd_stage_id stage)
    p->start_ts[stage] = ts_ns;
 }
 
+static uint64_t next_sync_retry_ns; /* back-off after a failed sync */
+
 static void
-sync_timestamp(struct fd_context *ctx)
+sync_timestamp(struct fd_context *ctx, bool force)
 {
    uint64_t cpu_ts = perfetto::base::GetBootTimeNs().count();
    uint64_t gpu_ts;
@@ -115,17 +121,20 @@ sync_timestamp(struct fd_context *ctx)
       return;
 
    /* optimistically check without lock: */
-   if (cpu_ts < next_clock_sync_ns)
+   if (cpu_ts < next_sync_retry_ns || (!force && cpu_ts < next_clock_sync_ns))
       return;
 
    if (fd_pipe_get_param(ctx->pipe, FD_TIMESTAMP_SYNC, &gpu_ts)) {
       PERFETTO_ELOG("Could not sync CPU and GPU clocks");
+      simple_mtx_lock(&clock_sync_mtx);
+      next_sync_retry_ns = cpu_ts + 1000000000;
+      simple_mtx_unlock(&clock_sync_mtx);
       return;
    }
 
    simple_mtx_lock(&clock_sync_mtx);
 
-   if (cpu_ts >= next_clock_sync_ns) {
+   if (force || cpu_ts >= next_clock_sync_ns) {
       /* get cpu timestamp again because FD_TIMESTAMP can take >100us */
       uint32_t cpu_clock_id = perfetto::protos::pbzero::BUILTIN_CLOCK_BOOTTIME;
       cpu_ts = perfetto::base::GetBootTimeNs().count();
@@ -138,9 +147,13 @@ sync_timestamp(struct fd_context *ctx)
                                  FdRenderpassTraits>::EmitClockSync(tctx, cpu_ts,
                                                                      cpu_ts, cpu_clock_id,
                                                                      gpu_clock_id);
-         gpu_ts_offset = cpu_ts - gpu_ts;
+         int64_t offset = cpu_ts - gpu_ts;
+         /* > 1 ms change: the counter restarted (GPU power-up) */
+         if (have_offset && llabs(offset - gpu_ts_offset) > 1000000)
+            prev_gpu_ts_offset = gpu_ts_offset;
+         gpu_ts_offset = offset;
+         have_offset = true;
          sync_gpu_ts = gpu_ts;
-         sync_cpu_ts = cpu_ts;
          next_clock_sync_ns = cpu_ts + 30000000;
       });
    }
@@ -154,13 +167,42 @@ stage_end(struct pipe_context *pctx, uint64_t ts_ns, enum fd_stage_id stage)
    struct fd_context *ctx = fd_context(pctx);
    struct fd_perfetto_state *p = &ctx->perfetto;
 
-   /* A stage that maps to more than 1 s before the last sync ran in a later
-    * GPU power cycle than that sync (the counter restarted): sync again now.
-    */
-   if (ts_ns + gpu_ts_offset + 1000000000ll < sync_cpu_ts)
-      next_clock_sync_ns = 0;
+   sync_timestamp(ctx, false);
 
-   sync_timestamp(ctx);
+   /* The GPU counter restarts when the GPU powers up, so a stage may belong
+    * to another power cycle than the current offset. A context's stages run
+    * in order and are processed only after they ended, so the right offset
+    * puts the end after this context's previous stage and not in the future.
+    * Too late: the stage ran before the restart (previous offset). Too early:
+    * it ran after a restart not synced yet (sync now). Neither: drop it.
+    */
+   const int64_t slack = 1000000;
+   uint64_t now = perfetto::base::GetBootTimeNs().count();
+   auto fits = [&](int64_t off) {
+      int64_t end = ts_ns + off;
+      return end <= (int64_t)now + slack && end + slack >= (int64_t)p->last_end_ns;
+   };
+
+   simple_mtx_lock(&clock_sync_mtx);
+   bool valid = have_offset;
+   int64_t offset = gpu_ts_offset, prev_offset = prev_gpu_ts_offset;
+   simple_mtx_unlock(&clock_sync_mtx);
+
+   if (valid && !fits(offset)) {
+      if ((int64_t)(ts_ns + offset) > (int64_t)now + slack) {
+         offset = prev_offset;
+      } else {
+         sync_timestamp(ctx, true);
+         simple_mtx_lock(&clock_sync_mtx);
+         offset = gpu_ts_offset;
+         simple_mtx_unlock(&clock_sync_mtx);
+      }
+      valid = fits(offset);
+   }
+   if (!valid)
+      return;
+
+   p->last_end_ns = ts_ns + offset;
 
    FdRenderpassDataSource::Trace([=](FdRenderpassDataSource::TraceContext tctx) {
       if (auto state = tctx.GetIncrementalState(); state->was_cleared) {
@@ -170,7 +212,7 @@ stage_end(struct pipe_context *pctx, uint64_t ts_ns, enum fd_stage_id stage)
 
       auto packet = tctx.NewTracePacket();
 
-      packet->set_timestamp(p->start_ts[stage] + gpu_ts_offset);
+      packet->set_timestamp(p->start_ts[stage] + offset);
       packet->set_timestamp_clock_id(gpu_clock_id);
 
       auto event = packet->set_gpu_render_stage_event();
