@@ -494,6 +494,11 @@ st_create_texture_sampler_view_from_stobj(struct st_context *st,
 
    templ.format = format;
    templ.is_tex2d_from_buf = false;
+   /* Not a Qualcomm weight image view. The template isn't cleared, and a
+    * nonzero qcom_weight.width turns the view into a weight descriptor
+    * (no swizzle, filter fields in place of the LOD clamp).
+    */
+   memset(&templ.qcom_weight, 0, sizeof(templ.qcom_weight));
 
    if (texObj->level_override >= 0) {
       templ.u.tex.first_level = templ.u.tex.last_level = texObj->level_override;
@@ -637,6 +642,7 @@ st_get_buffer_sampler_view_from_stobj(struct st_context *st,
    templ.is_tex2d_from_buf = false;
    templ.format = format;
    templ.target = PIPE_BUFFER;
+   memset(&templ.qcom_weight, 0, sizeof(templ.qcom_weight));
    templ.swizzle_r = PIPE_SWIZZLE_X;
    templ.swizzle_g = PIPE_SWIZZLE_Y;
    templ.swizzle_b = PIPE_SWIZZLE_Z;
