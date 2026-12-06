@@ -508,14 +508,13 @@ sync_clocks(struct tu_device *dev,
       clocks = *gpu_clocks;
    }
 
-   clocks.cpu = perfetto::base::GetBootTimeNs().count();
+   /* A kernel backend may give the CPU time (CLOCK_BOOTTIME) that was
+    * sampled together with the GPU time (KGSL submission profiling).
+    */
+   if (!gpu_clocks || !gpu_clocks->cpu)
+      clocks.cpu = perfetto::base::GetBootTimeNs().count();
 
    if (gpu_clocks) {
-      /* TODO: It would be better to use CPU time that comes
-       * together with GPU time from the KGSL, but it's not
-       * equal to GetBootTimeNs.
-       */
-
       clocks.gpu_ts_offset = MAX2(state->gpu_timestamp_offset, clocks.gpu_ts_offset);
       state->gpu_timestamp_offset = clocks.gpu_ts_offset;
    } else {

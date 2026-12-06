@@ -1890,7 +1890,7 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
       };
 
       if (profiling_buffer) {
-         req.flags |= KGSL_CMDBATCH_PROFILING;
+         req.flags |= KGSL_CMDBATCH_PROFILING | KGSL_CMDBATCH_PROFILING_KTIME;
          req.objlist = reinterpret_cast<uintptr_t>(&profile_obj);
          req.objsize = sizeof(profile_obj);
          req.numobjs = 1;
@@ -1959,23 +1959,23 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
        */
       while (p_atomic_read(&profiling_buffer->gpu_ticks_queued) == 0);
 
-      struct kgsl_perfcounter_read_group perf = {
-         .groupid = KGSL_PERFCOUNTER_GROUP_ALWAYSON,
-         .countable = 0,
-         .value = 0
-      };
-      struct kgsl_perfcounter_read req = {
-         .reads = &perf,
-         .count = 1,
-      };
-      if (safe_ioctl(queue->device->fd, IOCTL_KGSL_PERFCOUNTER_READ, &req) == 0) {
-         /* Older KGSL has some kind of garbage in upper 32 bits */
-         uint64_t offseted_gpu_ts = perf.value & 0xffffffff;
-         gpu_offset = tu_device_ticks_to_ns(queue->device, offseted_gpu_ts - profiling_buffer->gpu_ticks_queued);
-         clocks.cpu = profiling_buffer->wall_clock_ns;
-         clocks.gpu_ts = tu_device_ticks_to_ns(queue->device, profiling_buffer->gpu_ticks_queued);
-         clocks.gpu_ts_offset = gpu_offset;
-      }
+      /* With KGSL_CMDBATCH_PROFILING_KTIME, KGSL samples the GPU always-on
+       * counter and CLOCK_MONOTONIC together when it queues the submission:
+       * an exact CPU/GPU clock pair. The always-on counter is not the CPU
+       * timer on a6xx and restarts at 0 whenever the GPU powers up, so anchor
+       * the GPU clock to CLOCK_BOOTTIME (perfetto's) at every submission;
+       * the offset only grows, keeping it monotonic across power collapse.
+       */
+      struct timespec mono, boot;
+      clock_gettime(CLOCK_MONOTONIC, &mono);
+      clock_gettime(CLOCK_BOOTTIME, &boot);
+      uint64_t boot_minus_mono =
+         (boot.tv_sec - mono.tv_sec) * 1000000000ll + (boot.tv_nsec - mono.tv_nsec);
+      uint64_t queued_mono_ns = profiling_buffer->wall_clock_s * 1000000000ull +
+                                profiling_buffer->wall_clock_ns;
+      clocks.cpu = queued_mono_ns + boot_minus_mono;
+      clocks.gpu_ts = tu_device_ticks_to_ns(queue->device, profiling_buffer->gpu_ticks_queued);
+      clocks.gpu_ts_offset = clocks.cpu - clocks.gpu_ts;
       clocks = tu_perfetto_end_submit(queue, queue->device->submit_count,
                                       start_ts, &clocks);
       gpu_offset = clocks.gpu_ts_offset;
