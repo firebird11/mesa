@@ -1,7 +1,10 @@
 #include <stdio.h>
+#include <time.h>
 
 #include "kgsl_priv.h"
 #include "freedreno_ringbuffer_sp.h"
+#include "util/os_mman.h"
+#include "util/os_time.h"
 
 /* TODO this function is borrowed from turnip, can it be shared in some way? */
 int
@@ -91,6 +94,180 @@ kgsl_get_prop(int fd, unsigned int type, void *value, size_t size)
 
 static int kgsl_reset_status(struct fd_pipe *pipe, enum fd_reset_status *status);
 
+/*
+ * FD_TIMESTAMP: GL_TIMESTAMP (glGetInteger64v) has to be in the same time
+ * domain as the timestamps the GPU writes for timer queries, the 19.2 MHz
+ * always-on counter (msm returns it through MSM_PARAM_TIMESTAMP).  KGSL lets
+ * unprivileged clients read that counter only through perfcounters, which
+ * stay off (reading them needs counter zapping across contexts disabled).
+ * What KGSL does give every client is a profiling buffer per submit: when the
+ * submit is queued to the ringbuffer it stores the always-on counter and the
+ * realtime clock, sampled together with interrupts off.  Attach one to a real
+ * submit at most once a second, and answer FD_TIMESTAMP from CLOCK_MONOTONIC
+ * plus the measured offset.  Until the first sample arrives the offset is 0,
+ * i.e. plain CPU time as before.
+ */
+#define KGSL_TS_CALIB_INTERVAL_NS 1000000000ll
+#define KGSL_TS_BUF_SIZE 4096
+
+static int64_t
+clock_ns(clockid_t clock)
+{
+   struct timespec ts;
+   clock_gettime(clock, &ts);
+   return (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
+}
+
+/* with ts_lock held */
+static void
+kgsl_ts_calib_collect(struct kgsl_device *kdev)
+{
+   if (kdev->ts_state != KGSL_TS_CALIB_PENDING)
+      return;
+
+   volatile struct kgsl_cmdbatch_profiling_buffer *buf = kdev->ts_buf;
+   uint64_t ticks = buf->gpu_ticks_queued;
+   if (!ticks) {
+      /* not queued to the ringbuffer yet; give up on a sample KGSL never
+       * fills (e.g. the submit was dropped) */
+      if (os_time_get_nano() - kdev->ts_armed_at >= KGSL_TS_CALIB_INTERVAL_NS)
+         kdev->ts_state = KGSL_TS_CALIB_IDLE;
+      return;
+   }
+   /* KGSL stores the wall clock before the ticks */
+   __sync_synchronize();
+
+   int64_t rt = (int64_t)buf->wall_clock_s * 1000000000ll + (int64_t)buf->wall_clock_ns;
+   int64_t mono = rt - kdev->ts_rt_minus_mono;
+
+   kdev->ts_gpu_minus_mono = (int64_t)fd_ticks_to_ns(ticks) - mono;
+   kdev->ts_last_calib = mono;
+   kdev->ts_calibrated = true;
+   kdev->ts_state = KGSL_TS_CALIB_IDLE;
+}
+
+static bool
+kgsl_ts_buf_alloc(struct fd_device *dev)
+{
+   struct kgsl_device *kdev = to_kgsl_device(dev);
+   struct kgsl_gpumem_alloc_id req = {
+      .size = KGSL_TS_BUF_SIZE,
+   };
+
+   if (kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_GPUMEM_ALLOC_ID, &req))
+      return false;
+
+   void *map = os_mmap(0, KGSL_TS_BUF_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
+                       dev->fd, (uint64_t)req.id << 12);
+   if (map == MAP_FAILED) {
+      struct kgsl_gpumem_free_id free_req = { .id = req.id };
+      kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_GPUMEM_FREE_ID, &free_req);
+      return false;
+   }
+
+   kdev->ts_buf_id = req.id;
+   kdev->ts_buf_iova = req.gpuaddr;
+   kdev->ts_buf = map;
+   return true;
+}
+
+/* Called before a submit: fills *obj and returns true if this submit should
+ * carry the profiling buffer.
+ */
+bool
+kgsl_ts_calib_arm(struct fd_pipe *pipe, struct kgsl_command_object *obj)
+{
+   struct kgsl_device *kdev = to_kgsl_device(pipe->dev);
+   bool arm = false;
+
+   /* CP writes from a secure context to this non-secure buffer would be
+    * blocked (and fault): calibrate on normal contexts only.
+    */
+   if (to_kgsl_pipe(pipe)->secure)
+      return false;
+
+   simple_mtx_lock(&kdev->ts_lock);
+   kgsl_ts_calib_collect(kdev);
+   if (kdev->ts_state == KGSL_TS_CALIB_IDLE &&
+       (!kdev->ts_calibrated ||
+        os_time_get_nano() - kdev->ts_last_calib >= KGSL_TS_CALIB_INTERVAL_NS)) {
+      if (!kdev->ts_buf && !kgsl_ts_buf_alloc(pipe->dev)) {
+         kdev->ts_state = KGSL_TS_CALIB_DISABLED;
+      } else {
+         memset((void *)kdev->ts_buf, 0, sizeof(*kdev->ts_buf));
+         *obj = (struct kgsl_command_object) {
+            .offset = 0,
+            .gpuaddr = kdev->ts_buf_iova,
+            .size = sizeof(struct kgsl_cmdbatch_profiling_buffer),
+            .flags = KGSL_OBJLIST_MEMOBJ | KGSL_OBJLIST_PROFILE,
+            .id = kdev->ts_buf_id,
+         };
+         kdev->ts_state = KGSL_TS_CALIB_ARMED;
+         arm = true;
+      }
+   }
+   simple_mtx_unlock(&kdev->ts_lock);
+
+   return arm;
+}
+
+/* Called after a submit that carried the profiling buffer. */
+void
+kgsl_ts_calib_submitted(struct fd_pipe *pipe, bool ok, int error)
+{
+   struct kgsl_device *kdev = to_kgsl_device(pipe->dev);
+
+   simple_mtx_lock(&kdev->ts_lock);
+   assert(kdev->ts_state == KGSL_TS_CALIB_ARMED);
+   if (ok) {
+      int64_t mono = clock_ns(CLOCK_MONOTONIC);
+      int64_t rt = clock_ns(CLOCK_REALTIME);
+      kdev->ts_rt_minus_mono = rt - mono;
+      kdev->ts_armed_at = mono;
+      kdev->ts_state = KGSL_TS_CALIB_PENDING;
+   } else {
+      /* a KGSL that rejects the profiling buffer: stop asking */
+      kdev->ts_state = error == EINVAL ? KGSL_TS_CALIB_DISABLED : KGSL_TS_CALIB_IDLE;
+   }
+   simple_mtx_unlock(&kdev->ts_lock);
+}
+
+void
+kgsl_ts_calib_fini(struct fd_device *dev)
+{
+   struct kgsl_device *kdev = to_kgsl_device(dev);
+
+   if (!kdev->ts_buf)
+      return;
+
+   /* KGSL holds its own reference while a profiled submit is in flight */
+   os_munmap((void *)kdev->ts_buf, KGSL_TS_BUF_SIZE);
+   struct kgsl_gpumem_free_id req = { .id = kdev->ts_buf_id };
+   kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
+   kdev->ts_buf = NULL;
+}
+
+static uint64_t
+kgsl_ns_to_ticks(uint64_t ns)
+{
+   /* 19.2 MHz: 12 ticks per 625 ns, without overflowing */
+   return (ns / 625) * 12 + (ns % 625) * 12 / 625;
+}
+
+static uint64_t
+kgsl_gpu_timestamp(struct fd_pipe *pipe)
+{
+   struct kgsl_device *kdev = to_kgsl_device(pipe->dev);
+
+   simple_mtx_lock(&kdev->ts_lock);
+   kgsl_ts_calib_collect(kdev);
+   int64_t offset = kdev->ts_calibrated ? kdev->ts_gpu_minus_mono : 0;
+   simple_mtx_unlock(&kdev->ts_lock);
+
+   int64_t ns = os_time_get_nano() + offset;
+   return kgsl_ns_to_ticks(ns > 0 ? ns : 0);
+}
+
 static int
 kgsl_pipe_get_param(struct fd_pipe *pipe, enum fd_param_id param,
                     uint64_t *value)
@@ -136,7 +313,8 @@ kgsl_pipe_get_param(struct fd_pipe *pipe, enum fd_param_id param,
       return 0;
    }
    case FD_TIMESTAMP:
-      return -1;
+      *value = kgsl_gpu_timestamp(pipe);
+      return 0;
    case FD_CTX_FAULTS: {
       enum fd_reset_status st;
       if (!kgsl_reset_status(pipe, &st)) {

@@ -37,10 +37,14 @@ kgsl_device_new(int fd)
 
     dev->bo_size = sizeof(struct kgsl_bo);
 
+    simple_mtx_init(&kgsl_dev->ts_lock, mtx_plain);
+
     return dev;
 }
 
 static void
 kgsl_device_destroy(struct fd_device *dev)
 {
+    kgsl_ts_calib_fini(dev);
+    simple_mtx_destroy(&to_kgsl_device(dev)->ts_lock);
 }

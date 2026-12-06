@@ -13,9 +13,30 @@
 
 int kgsl_get_prop(int fd, unsigned int type, void *value, size_t size);
 
+/* Calibration of CPU time against the GPU's always-on counter, see
+ * kgsl_ts_calib_*() in kgsl_pipe.c.
+ */
+enum kgsl_ts_calib_state {
+    KGSL_TS_CALIB_IDLE,
+    KGSL_TS_CALIB_ARMED,    /* attached to a submit being issued */
+    KGSL_TS_CALIB_PENDING,  /* submitted, KGSL fills the buffer when queued */
+    KGSL_TS_CALIB_DISABLED,
+};
+
 struct kgsl_device {
     struct fd_device base;
     int protected_support; /* 0 = not probed, 1 = no, 2 = yes */
+
+    simple_mtx_t ts_lock;
+    enum kgsl_ts_calib_state ts_state;
+    uint32_t ts_buf_id;     /* KGSL id of the profiling buffer, 0: none yet */
+    uint64_t ts_buf_iova;
+    struct kgsl_cmdbatch_profiling_buffer *ts_buf;
+    int64_t ts_rt_minus_mono;   /* CLOCK_REALTIME - CLOCK_MONOTONIC at submit */
+    int64_t ts_armed_at;        /* CLOCK_MONOTONIC ns of the pending submit */
+    int64_t ts_last_calib;      /* CLOCK_MONOTONIC ns of the last sample */
+    int64_t ts_gpu_minus_mono;  /* always-on counter (ns) - CLOCK_MONOTONIC */
+    bool ts_calibrated;
 };
 FD_DEFINE_CAST(fd_device, kgsl_device);
 
@@ -41,6 +62,10 @@ struct fd_pipe *kgsl_pipe_new(struct fd_device *dev, enum fd_pipe_id id,
                               uint32_t prio);
 int kgsl_pipe_safe_ioctl(int fd, unsigned long request, void *arg);
 struct fd_submit *kgsl_submit_sp_new(struct fd_pipe *pipe);
+
+bool kgsl_ts_calib_arm(struct fd_pipe *pipe, struct kgsl_command_object *obj);
+void kgsl_ts_calib_submitted(struct fd_pipe *pipe, bool ok, int error);
+void kgsl_ts_calib_fini(struct fd_device *dev);
 
 struct kgsl_bo {
     struct fd_bo base;

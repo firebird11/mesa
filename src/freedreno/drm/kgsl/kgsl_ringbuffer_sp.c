@@ -87,7 +87,30 @@ flush_submit_list(struct list_head *submit_list)
         .numsyncs = sync_fence.fd != -1 ? 1 : 0,
     };
 
+    /* now and then, sample the GPU clock for FD_TIMESTAMP (kgsl_pipe.c) */
+    struct kgsl_command_object profile_obj;
+    bool profiling = cmd_idx > 0 && kgsl_ts_calib_arm(pipe, &profile_obj);
+    if (profiling) {
+        req.flags |= KGSL_CMDBATCH_PROFILING;
+        req.objlist = (uintptr_t) &profile_obj;
+        req.objsize = sizeof(profile_obj);
+        req.numobjs = 1;
+    }
+
     int ret = kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_GPU_COMMAND, &req);
+
+    if (profiling) {
+        int error = errno;
+        kgsl_ts_calib_submitted(pipe, ret == 0, error);
+        if (ret && error == EINVAL) {
+            /* the profiling buffer may be what KGSL refused: retry without */
+            req.flags &= ~KGSL_CMDBATCH_PROFILING;
+            req.objlist = 0;
+            req.objsize = 0;
+            req.numobjs = 0;
+            ret = kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_GPU_COMMAND, &req);
+        }
+    }
 
     if (ret) {
         ERROR_MSG("submit failed %d (%s)", ret, strerror(errno));
