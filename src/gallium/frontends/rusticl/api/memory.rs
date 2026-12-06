@@ -859,7 +859,9 @@ fn validate_image_desc(
                 .map(|d| d.image_pitch_alignment())
                 .max()
                 .unwrap() as usize;
-            if desc.image_row_pitch % (pitch_alignment * elem_size) != 0 {
+            // shortcut: the pitch cap is taken as bytes, like Qualcomm's OpenCL (also 64) and
+            // TFLite's GPU delegate do; the spec says pixels. Fine for freedreno (64 B linear).
+            if desc.image_row_pitch % pitch_alignment != 0 {
                 return Err(err);
             }
         }

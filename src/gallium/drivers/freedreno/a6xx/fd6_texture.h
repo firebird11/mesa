@@ -141,8 +141,17 @@ fd6_layout_tex2d_from_buf(struct fdl_layout *layout,
       .tile_mode = TILE6_LINEAR,
    };
 
+   /* Images from buffers are only sampled or used as storage images, which
+    * need 64 B pitch alignment; fdl's 16 px minimum for cpp > 4 is for GMEM
+    * stores. Lay out with the pitch rounded up, then use the real pitch.
+    */
+   uint32_t pitch = explicit_layout.pitch;
+   explicit_layout.pitch = align(pitch, 256);
    ASSERTED bool ret = fdl6_layout_image(layout, info, &params, &explicit_layout);
-   assert(ret);
+   assert(ret && pitch % 64 == 0);
+   layout->pitch0 = pitch;
+   layout->pitchalign = 6;
+   layout->slices[0].size0 = pitch * tex2d_from_buf->height;
 }
 
 #endif /* FD6_TEXTURE_H_ */
