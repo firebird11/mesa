@@ -976,12 +976,7 @@ fd_screen_create(int fd,
       return NULL;
 
 #ifdef HAVE_PERFETTO
-   /* Only processes asked to trace (MESA_GPU_TRACES / debug.mesa.gpu.traces
-    * = perfetto) connect to traced and start perfetto's thread.
-    */
-   u_trace_state_init();
-   if (u_trace_is_enabled(U_TRACE_TYPE_PERFETTO))
-      fd_perfetto_init();
+   fd_perfetto_init();
 #endif
 
    util_gpuvis_init();
