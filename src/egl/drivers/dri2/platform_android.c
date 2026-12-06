@@ -184,6 +184,26 @@ droid_drop_cached_image(struct dri2_egl_surface *dri2_surf, int i)
    }
 }
 
+#if ANDROID_API_LEVEL >= 26
+/* Clear the single-buffer flag set on a buffer in shared buffer mode and drop
+ * the reference that kept its handle valid. */
+static void
+droid_clear_single_buffer(struct dri2_egl_surface *dri2_surf)
+{
+   struct ANativeWindowBuffer *buf = dri2_surf->single_buffer;
+   if (!buf)
+      return;
+
+   struct dri2_egl_display *dri2_dpy = dri2_egl_display(dri2_surf->base.Resource.Display);
+   struct u_gralloc_buffer_handle hnd = {.handle = buf->handle};
+   u_gralloc_set_front_rendering(dri2_dpy->gralloc, &hnd, false);
+   _eglLog(_EGL_DEBUG, "%s: single buffer mode off %p", __func__, buf);
+
+   AHardwareBuffer_release(ANativeWindowBuffer_getHardwareBuffer(buf));
+   dri2_surf->single_buffer = NULL;
+}
+#endif
+
 static EGLBoolean
 droid_window_dequeue_buffer(struct dri2_egl_surface *dri2_surf)
 {
@@ -203,6 +223,25 @@ droid_window_dequeue_buffer(struct dri2_egl_surface *dri2_surf)
     * can let a command-mode panel auto-refresh from it. */
    struct dri2_egl_display *dri2_dpy = dri2_egl_display(dri2_surf->base.Resource.Display);
    bool shared = dri2_surf->base.ActiveRenderBuffer == EGL_SINGLE_BUFFER;
+#if ANDROID_API_LEVEL >= 26
+   /* The flag lives in the buffer's gralloc metadata, so it has to come off
+    * the buffer that got it, which after leaving shared mode is usually not
+    * the one dequeued now. */
+   if (dri2_surf->single_buffer &&
+       (!shared || dri2_surf->single_buffer != dri2_surf->buffer))
+      droid_clear_single_buffer(dri2_surf);
+   if (shared && !dri2_surf->single_buffer) {
+      struct u_gralloc_buffer_handle hnd = {.handle = dri2_surf->buffer->handle};
+      int ret = u_gralloc_set_front_rendering(dri2_dpy->gralloc, &hnd, true);
+      _eglLog(_EGL_DEBUG, "%s: single buffer mode on %p: %d", __func__,
+              dri2_surf->buffer, ret);
+      if (!ret) {
+         /* keep its handle valid until the flag is cleared */
+         AHardwareBuffer_acquire(ANativeWindowBuffer_getHardwareBuffer(dri2_surf->buffer));
+         dri2_surf->single_buffer = dri2_surf->buffer;
+      }
+   }
+#else
    struct u_gralloc_buffer_handle hnd = {.handle = dri2_surf->buffer->handle};
    if (shared && dri2_surf->single_buffer != dri2_surf->buffer) {
       int ret = u_gralloc_set_front_rendering(dri2_dpy->gralloc, &hnd, true);
@@ -214,6 +253,7 @@ droid_window_dequeue_buffer(struct dri2_egl_surface *dri2_surf)
       u_gralloc_set_front_rendering(dri2_dpy->gralloc, &hnd, false);
       dri2_surf->single_buffer = NULL;
    }
+#endif
 
    /* Record all the buffers created by ANativeWindow and update back buffer
     * for updating buffer's age in swap_buffers.
@@ -478,6 +518,9 @@ droid_destroy_surface(_EGLDisplay *disp, _EGLSurface *surf)
       if (dri2_surf->buffer)
          droid_window_cancel_buffer(dri2_surf);
 
+#if ANDROID_API_LEVEL >= 26
+      droid_clear_single_buffer(dri2_surf);
+#endif
       ANativeWindow_release(dri2_surf->window);
    }
 

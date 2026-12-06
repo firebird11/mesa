@@ -380,8 +380,9 @@ struct dri2_egl_surface {
    } *color_buffers, *back;
    bool dri_image_back_cached;
    uint64_t gralloc_usage;
-   /* buffer flagged single-buffer in gralloc metadata (shared buffer mode) */
-   const void *single_buffer;
+   /* buffer flagged single-buffer in gralloc metadata (shared buffer mode),
+    * referenced (API 26+) until the flag is cleared */
+   struct ANativeWindowBuffer *single_buffer;
 #endif
 
    /* surfaceless and device */
