@@ -46,11 +46,21 @@ executable(
 )
 
 if with_platform_android
+  # gpu_counter_producer only dlsym()s start
+  gpudataproducer_ld_args = []
+  gpudataproducer_ld_depends = []
+  if with_ld_version_script
+    gpudataproducer_ld_args += ['-Wl,--version-script', join_paths(meson.current_source_dir(), 'libgpudataproducer.sym')]
+    gpudataproducer_ld_depends += files('libgpudataproducer.sym')
+  endif
+
   shared_library(
     'gpudataproducer',
     sources: producer_sources,
     include_directories: [include_pps, inc_src],
     dependencies: [dep_pps, dep_perfetto],
+    link_args: [gpudataproducer_ld_args, ld_args_gc_sections],
+    link_depends: gpudataproducer_ld_depends,
     install: true
   )
 endif
