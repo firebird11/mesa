@@ -61,19 +61,30 @@ static mut DISK_CACHE: Option<DiskCache> = None;
 static DISK_CACHE_ONCE: Once = Once::new();
 
 fn get_disk_cache() -> &'static Option<DiskCache> {
-    let func_ptrs = [
-        // ourselves
-        get_disk_cache as _,
-        // LLVM
-        llvm_LLVMContext_LLVMContext as _,
-        // clang
-        clang_getClangFullVersion as _,
-        // SPIRV-LLVM-Translator
-        llvm_writeSpirv1 as _,
-    ];
+    // the compiler front end in its own library (clc-llvm-dlopen) is identified by its
+    // build-time hash, so looking up cached output never loads it
+    #[cfg(clc_llvm_dlopen)]
+    let (func_ptrs, extra_id) = (
+        [get_disk_cache as _],
+        unsafe { CStr::from_ptr(clc_llvm_cache_id()) }.to_bytes(),
+    );
+    #[cfg(not(clc_llvm_dlopen))]
+    let (func_ptrs, extra_id): ([*mut std::ffi::c_void; 4], &[u8]) = (
+        [
+            // ourselves
+            get_disk_cache as _,
+            // LLVM
+            llvm_LLVMContext_LLVMContext as _,
+            // clang
+            clang_getClangFullVersion as _,
+            // SPIRV-LLVM-Translator
+            llvm_writeSpirv1 as _,
+        ],
+        &[],
+    );
     unsafe {
         DISK_CACHE_ONCE.call_once(|| {
-            DISK_CACHE = DiskCache::new(c"rusticl", &func_ptrs, 0);
+            DISK_CACHE = DiskCache::new(c"rusticl", &func_ptrs, extra_id, 0);
         });
         &*addr_of!(DISK_CACHE)
     }

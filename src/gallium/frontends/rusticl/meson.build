@@ -107,6 +107,12 @@ if with_platform_x11
   ]
 endif
 
+if get_option('clc-llvm-dlopen')
+  rusticl_args += [
+    '--cfg', 'clc_llvm_dlopen',
+  ]
+endif
+
 rusticl_bindgen_args = [
   bindgen_output_args,
   '--no-convert-floats',

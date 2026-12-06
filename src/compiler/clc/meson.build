@@ -5,6 +5,7 @@ files_libmesaclc = files(
   'clc.c',
   'clc_helpers.cpp',
 )
+_clc_llvm_dlopen = get_option('clc-llvm-dlopen')
 
 _libmesaclc_c_args = []
 _libmesaclc_cpp_args = ['-DLLVM_LIB_DIR="@0@"'.format(llvm_libdir)]
@@ -102,6 +103,42 @@ if has_spirv_link_workaround
   _libmesaclc_c_args += ['-DHAS_SPIRV_LINK_LLVM_WORKAROUND=1']
 endif
 
+if _clc_llvm_dlopen
+  # The LLVM/Clang front end as its own library (see clc_llvm_dlopen.c).
+  libclc_llvm = shared_library(
+    'clc_llvm',
+    'clc_helpers_llvm.cpp',
+    sources : _libmesaclc_sources,
+    include_directories : [inc_include, inc_src, inc_spirv],
+    cpp_args : [_libmesaclc_cpp_args, _libmesaclc_c_args, '-DCLC_LLVM_DLOPEN'],
+    gnu_symbol_visibility : 'hidden',
+    # export only the loader entry: LLVM's static libraries default to visible symbols
+    link_args : [ld_args_build_id, ld_args_gc_sections, ld_args_bsymbolic,
+                 '-Wl,--version-script,@0@'.format(meson.current_source_dir() / 'clc_llvm.sym')],
+    link_depends : files('clc_llvm.sym'),
+    dependencies : [dep_clang, dep_llvm, dep_llvmspirvlib, idep_mesautil, idep_nir_headers, dep_version],
+    install : true,
+  )
+  # Ties caches of compiler output to this exact compiler build without loading it.
+  _clc_llvm_id_h = custom_target(
+    'clc_llvm_id.h',
+    input : libclc_llvm,
+    output : 'clc_llvm_id.h',
+    command : [prog_python, files('gen_clc_llvm_id.py'), '@INPUT@', '@OUTPUT@'],
+  )
+  files_libmesaclc += files('clc_llvm_dlopen.c')
+  _libmesaclc_sources += _clc_llvm_id_h
+  _libmesaclc_c_args += ['-DCLC_LLVM_LIB_NAME="libclc_llvm.so"']
+  if get_option('clc-llvm-lib-fallback') != ''
+    _libmesaclc_c_args += ['-DCLC_LLVM_LIB_FALLBACK="@0@"'.format(get_option('clc-llvm-lib-fallback'))]
+  endif
+  # clc_helpers.cpp only needs LLVM_VERSION_MAJOR from LLVM
+  _libmesaclc_llvm_deps = [dep_llvm.partial_dependency(compile_args : true, includes : true), dep_dl]
+else
+  files_libmesaclc += files('clc_helpers_llvm.cpp')
+  _libmesaclc_llvm_deps = [dep_clang, dep_llvm, dep_llvmspirvlib]
+endif
+
 _libmesaclc = static_library(
   'libmesaclc',
   files_libmesaclc,
@@ -109,7 +146,7 @@ _libmesaclc = static_library(
   include_directories : [inc_include, inc_src, inc_spirv],
   c_args : _libmesaclc_c_args,
   cpp_args : [_libmesaclc_cpp_args, _libmesaclc_c_args],
-  dependencies: [idep_nir, dep_clang, dep_llvm, dep_llvmspirvlib,
+  dependencies: [idep_nir, _libmesaclc_llvm_deps,
                  idep_mesautil, dep_spirv_tools, idep_vtn, dep_version]
 )
 

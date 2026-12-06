@@ -308,6 +308,10 @@ enum clc_debug_flags {
 };
 uint64_t clc_debug_flags(void);
 
+/* clc-llvm-dlopen builds only: identifies the separately built LLVM/Clang front
+ * end (a hash of libclc_llvm.so) for caches of its output, without loading it. */
+const char *clc_llvm_cache_id(void);
+
 #ifdef __cplusplus
 }
 #endif

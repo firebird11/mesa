@@ -78,7 +78,9 @@ impl DiskCacheBorrowed {
 }
 
 impl DiskCache {
-    pub fn new(name: &CStr, func_ptrs: &[*mut c_void], flags: u64) -> Option<Self> {
+    /// `func_ptrs`: functions whose library build ids identify the cached data's producer;
+    /// `extra_id`: more identifying bytes, for producers that aren't loaded yet.
+    pub fn new(name: &CStr, func_ptrs: &[*mut c_void], extra_id: &[u8], flags: u64) -> Option<Self> {
         let mut blake3_ctx = blake3_hasher::default();
         let mut blake3 = [0; BLAKE3_KEY_LEN as usize];
         let mut cache_id = [0; BLAKE3_HEX_LEN as usize];
@@ -91,6 +93,7 @@ impl DiskCache {
                     return None;
                 }
             }
+            _mesa_blake3_update(&mut blake3_ctx, extra_id.as_ptr().cast(), extra_id.len());
             _mesa_blake3_final(&mut blake3_ctx, &mut blake3);
             mesa_bytes_to_hex(cache_id.as_mut_ptr(), blake3.as_ptr(), blake3.len() as u32);
             disk_cache_create(name.as_ptr(), cache_id.as_ptr(), flags)

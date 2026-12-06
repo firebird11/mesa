@@ -98,6 +98,23 @@ clc_free_spir_binary(struct clc_binary *spir);
 void
 clc_free_spirv_binary(struct clc_binary *spvbin);
 
+/* With clc-llvm-dlopen the LLVM/Clang front end (clc_helpers_llvm.cpp) is a
+ * separate library, loaded by clc_llvm_dlopen.c on the first compile from
+ * source, so processes that only run cached or binary kernels never map it.
+ */
+struct clc_llvm_funcs {
+   void (*initialize_llvm)(void);
+   int (*c_to_spir)(const struct clc_compile_args *args, const struct clc_logger *logger,
+                    struct clc_binary *out_spir, struct set *dependencies);
+   int (*spir_to_spirv)(const struct clc_binary *in_spir, const struct clc_logger *logger,
+                        struct clc_binary *out_spirv);
+   int (*c_to_spirv)(const struct clc_compile_args *args, const struct clc_logger *logger,
+                     struct clc_binary *out_spirv, struct set *dependencies);
+};
+
+#define CLC_LLVM_LOAD_SYMBOL "clc_llvm_load"
+typedef bool (*clc_llvm_load_fn)(struct clc_llvm_funcs *funcs, uint64_t debug_flags);
+
 #define clc_log(logger, level, fmt, ...) do {        \
       if (!logger || !logger->level) break;          \
       char *_msg = NULL;                             \

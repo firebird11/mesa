@@ -189,6 +189,23 @@ option(
 )
 
 option(
+  'clc-llvm-dlopen',
+  type : 'boolean',
+  value : false,
+  description : 'Build the OpenCL C front end (LLVM, Clang, SPIRV-LLVM-Translator) as its own ' +
+                'library, libclc_llvm.so, loaded on the first compile from source instead of ' +
+                'linked into every OpenCL process.',
+)
+
+option(
+  'clc-llvm-lib-fallback',
+  type : 'string',
+  value : '',
+  description : 'With clc-llvm-dlopen: path to try for libclc_llvm.so when it is not next to ' +
+                'the driver (CLC_LLVM_LIB overrides both).',
+)
+
+option(
   'vulkan-drivers',
   type : 'array',
   value : ['auto'],

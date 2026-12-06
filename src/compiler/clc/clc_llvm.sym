@@ -1,0 +1,6 @@
+{
+  global:
+    clc_llvm_load;
+  local:
+    *;
+};
