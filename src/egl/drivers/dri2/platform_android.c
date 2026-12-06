@@ -1232,6 +1232,10 @@ droid_open_device_kgsl(_EGLDisplay *disp, bool swrast)
    static const char path[] = "/dev/kgsl-3d0";
    static const char driver_name[] = "kgsl";
 
+   /* kgsl is hardware only; let a software-rendering request fall back to swrast */
+   if (swrast)
+      return EGL_FALSE;
+
    dri2_dpy->fd_render_gpu = loader_open_device(path);
    if (dri2_dpy->fd_render_gpu < 0) {
       _eglLog(_EGL_WARNING, "Failed to open kgsl");

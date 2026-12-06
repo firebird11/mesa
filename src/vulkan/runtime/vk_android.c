@@ -829,7 +829,7 @@ vk_ahb_format_to_image_format(uint32_t ahb_format)
       return VK_FORMAT_R8_UNORM;
    case 0x10E:
       return VK_FORMAT_R8G8_UNORM;
-   case 0x111:
+   case 0x121: /* QCOM BGR_888 */
       return VK_FORMAT_B8G8R8_UNORM;
    case 0x112:
       return VK_FORMAT_B8G8R8A8_UNORM;
@@ -837,7 +837,7 @@ vk_ahb_format_to_image_format(uint32_t ahb_format)
       return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
    case 0x11A:
       return VK_FORMAT_A2R10G10B10_UNORM_PACK32;
-   case 0x11B:
+   case 0x115: /* QCOM BGR_565 */
       return VK_FORMAT_B5G6R5_UNORM_PACK16;
    case 0x93B0:
       return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;

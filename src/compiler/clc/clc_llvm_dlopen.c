@@ -49,9 +49,9 @@ is_paired_build(const void *sym)
 #if HAVE_BUILD_ID && CLC_LLVM_ID_IS_BUILD_ID
    const struct build_id_note *note = build_id_find_nhdr_for_addr(sym);
    if (!note) {
-      /* can't tell (no note found for the mapping): don't refuse on that */
-      mesa_logd("clc: no build id found for %s, not checked", CLC_LLVM_LIB_NAME);
-      return true;
+      /* the paired build always has a note, so a library without one is not it */
+      mesa_loge("clc: no build id found for %s", CLC_LLVM_LIB_NAME);
+      return false;
    }
 
    const uint8_t *id = build_id_data(note);

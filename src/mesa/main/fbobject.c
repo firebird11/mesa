@@ -5820,8 +5820,8 @@ discard_tile_qcom(struct gl_context *ctx, GLbitfield preserveMask)
    uint32_t mask = 0;
 
    if (x > 0 || y > 0 ||
-       x + ctx->TiledRenderingQCOM.Width < (GLint)fb->Width ||
-       y + ctx->TiledRenderingQCOM.Height < (GLint)fb->Height)
+       x + ctx->TiledRenderingQCOM.Width < (GLint)_mesa_geometric_width(fb) ||
+       y + ctx->TiledRenderingQCOM.Height < (GLint)_mesa_geometric_height(fb))
       return;
 
    for (unsigned i = 0; i < fb->_NumColorDrawBuffers && i < 8; i++) {
@@ -5859,9 +5859,12 @@ _mesa_StartTilingQCOM(GLuint x, GLuint y, GLuint width, GLuint height,
    }
 
    /* "silently clamped to the extents of the render target" */
-   const uint64_t x0 = MIN2(x, fb->Width), y0 = MIN2(y, fb->Height);
-   const uint64_t x1 = MIN2((uint64_t)x + width, fb->Width);
-   const uint64_t y1 = MIN2((uint64_t)y + height, fb->Height);
+   /* geometric size: a framebuffer with no attachments has Width = 0 */
+   const unsigned fb_w = _mesa_geometric_width(fb);
+   const unsigned fb_h = _mesa_geometric_height(fb);
+   const uint64_t x0 = MIN2(x, fb_w), y0 = MIN2(y, fb_h);
+   const uint64_t x1 = MIN2((uint64_t)x + width, fb_w);
+   const uint64_t y1 = MIN2((uint64_t)y + height, fb_h);
 
    FLUSH_VERTICES(ctx, 0, 0);
    ST_SET_STATE(ctx->NewDriverState, ST_NEW_SCISSOR | ST_NEW_RASTERIZER);

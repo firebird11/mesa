@@ -100,9 +100,13 @@ emit_udiv_fp32(nir_builder *bld, nir_def *numer, nir_def *denom, bool modulo)
     */
    rcp = nir_iadd_imm(bld, rcp, -8);
 
+   /* The biases push small values below zero; f2u32 of a negative is
+    * undefined in NIR, so clamp first.
+    */
    nir_def *quotient =
-      nir_f2u32(bld, nir_ffma_weak_imm2(bld, rcp, nir_u2f32(bld, numer),
-                                        -512.0));
+      nir_f2u32(bld, nir_fmax_imm(bld, nir_ffma_weak_imm2(bld, rcp,
+                                                        nir_u2f32(bld, numer),
+                                                        -512.0), 0.0));
 
    nir_def *remainder = nir_isub(bld, numer, nir_imul(bld, quotient, denom));
 
@@ -111,8 +115,9 @@ emit_udiv_fp32(nir_builder *bld, nir_def *numer, nir_def *denom, bool modulo)
     * by one.
     */
    nir_def *step =
-      nir_f2u32(bld, nir_ffma_weak_imm2(bld, rcp, nir_u2f32(bld, remainder),
-                                        -6.103515625e-05));
+      nir_f2u32(bld, nir_fmax_imm(bld, nir_ffma_weak_imm2(bld, rcp,
+                                                        nir_u2f32(bld, remainder),
+                                                        -6.103515625e-05), 0.0));
    quotient = nir_uadd_sat(bld, quotient, step);
    remainder = nir_isub(bld, numer, nir_imul(bld, quotient, denom));
 

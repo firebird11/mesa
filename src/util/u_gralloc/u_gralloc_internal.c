@@ -110,19 +110,13 @@ struct droid_yuv_format {
 #define HAL_PIXEL_FORMAT_YCbCr_422_I 0x14
 #endif
 #ifndef HAL_PIXEL_FORMAT_BGR_888
-#define HAL_PIXEL_FORMAT_BGR_888 0x111
+#define HAL_PIXEL_FORMAT_BGR_888 0x121
 #endif
 #ifndef HAL_PIXEL_FORMAT_BGR_565
-#define HAL_PIXEL_FORMAT_BGR_565 0x11B
+#define HAL_PIXEL_FORMAT_BGR_565 0x115
 #endif
 #ifndef HAL_PIXEL_FORMAT_CbYCrY_422_I
 #define HAL_PIXEL_FORMAT_CbYCrY_422_I 0x120
-#endif
-#ifndef HAL_PIXEL_FORMAT_YCbCr_420_P
-#define HAL_PIXEL_FORMAT_YCbCr_420_P 0x10B
-#endif
-#ifndef HAL_PIXEL_FORMAT_YCbCr_422_I_8BIT
-#define HAL_PIXEL_FORMAT_YCbCr_422_I_8BIT 0x115
 #endif
 
 /* The following table is used to look up a DRI image FourCC based
@@ -162,9 +156,8 @@ static const struct droid_yuv_format droid_yuv_formats[] = {
    {HAL_PIXEL_FORMAT_YCbCr_422_I, YCbCr, 1, DRM_FORMAT_YUYV},
    {HAL_PIXEL_FORMAT_CbYCrY_422_I, YCbCr, 2, DRM_FORMAT_UYVY},
    {HAL_PIXEL_FORMAT_CbYCrY_422_I, YCbCr, 1, DRM_FORMAT_UYVY},
-   {HAL_PIXEL_FORMAT_YCbCr_420_P, YCbCr, 1, DRM_FORMAT_YUV420},
-   {HAL_PIXEL_FORMAT_YCbCr_422_I_8BIT, YCbCr, 2, DRM_FORMAT_YUYV},
-   {HAL_PIXEL_FORMAT_YCbCr_422_I_8BIT, YCbCr, 1, DRM_FORMAT_YUYV},
+   /* QCOM gralloc reports it as one plane: cb = cr = NULL, chroma_step 0. */
+   {HAL_PIXEL_FORMAT_CbYCrY_422_I, YCbCr, 0, DRM_FORMAT_UYVY},
    /* HACK: See droid_create_image_from_prime_fds() and
     * https://issuetracker.google.com/32077885. */
    {HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED, YCbCr, 2, DRM_FORMAT_NV12},
@@ -302,7 +295,7 @@ get_fourcc_from_hal_format(int native)
    case HAL_PIXEL_FORMAT_R16_UINT:
       return DRM_FORMAT_R16;
    case HAL_PIXEL_FORMAT_R16G16_UINT:
-      return DRM_FORMAT_RG1616;
+      return DRM_FORMAT_GR1616;
    /* DRM has no fourcc for depth/stencil; map to size-equivalent single/
     * dual-channel placeholders so AHB import flows can proceed.  Drivers
     * resolve the real format from the VkImage create info, not from this
