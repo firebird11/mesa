@@ -331,6 +331,17 @@ mark_exact(nir_builder *b, nir_alu_instr *alu, UNUSED void *_)
    return true;
 }
 
+bool
+nir_libclc_cache_key(unsigned ptr_bit_size, unsigned char key[32])
+{
+   struct clc_data clc;
+   if (!open_clc_data(&clc, ptr_bit_size))
+      return false;
+   memcpy(key, clc.cache_key, sizeof(clc.cache_key));
+   close_clc_data(&clc);
+   return true;
+}
+
 nir_shader *
 nir_load_libclc_shader(unsigned ptr_bit_size,
                        struct disk_cache *disk_cache,

@@ -1537,8 +1537,7 @@ pub(super) fn convert_spirv_to_nir(
     native: NativeKernel,
 ) -> Result<SPIRVToNirResult, &'static CStr> {
     let cache = dev.screen().shader_cache();
-    let lib_clc = dev.lib_clc()?;
-    let key = build.hash_key(cache.as_ref(), name, lib_clc);
+    let key = build.hash_key(cache.as_ref(), name, dev.lib_clc_key()?);
     let spirv_info = build.kernel_info(name).unwrap();
 
     match cache
@@ -1548,6 +1547,7 @@ pub(super) fn convert_spirv_to_nir(
     {
         Some(entry) => Ok(entry),
         None => {
+            let lib_clc = dev.lib_clc()?;
             let nir = build.to_nir(name, dev)?;
 
             if Platform::dbg().nir {

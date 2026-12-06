@@ -66,6 +66,8 @@ pub struct Device {
     dev_base: DeviceBase,
     /// loaded on first use: programs built from Qualcomm binaries never need it
     lib_clc: OnceLock<Option<NirShader>>,
+    /// identifies libclc for kernel cache keys without loading it (cache hits never need libclc)
+    lib_clc_key: OnceLock<Option<[u8; 32]>>,
 }
 
 impl Deref for Device {
@@ -1572,6 +1574,7 @@ impl Device {
             base: CLObjectBase::new_no_dispatch(RusticlTypes::Device),
             dev_base: dev_base,
             lib_clc: OnceLock::new(),
+            lib_clc_key: OnceLock::new(),
         })
     }
 
@@ -1609,6 +1612,19 @@ impl Device {
                     }
                 }
                 lib_clc
+            })
+            .as_ref()
+            .ok_or(c"libclc failed to load")
+    }
+
+    /// Cache key part for libclc, see `nir_libclc_cache_key`. Loading libclc as NIR costs
+    /// ~66 MB of heap for the life of the process, so cache lookups must not need it.
+    pub fn lib_clc_key(&self) -> Result<&[u8; 32], &'static CStr> {
+        self.lib_clc_key
+            .get_or_init(|| {
+                let mut key = [0; 32];
+                unsafe { nir_libclc_cache_key(self.address_bits(), &mut key) }
+                    .then_some(key)
             })
             .as_ref()
             .ok_or(c"libclc failed to load")

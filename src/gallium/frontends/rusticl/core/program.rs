@@ -264,14 +264,14 @@ impl DeviceProgramBuild {
         &self,
         cache: Option<&DiskCacheBorrowed>,
         name: &CStr,
-        libclc: &NirShader,
+        libclc_key: &[u8; 32],
     ) -> Option<cache_key> {
         if let Some(cache) = cache {
             assert_eq!(self.status, CL_BUILD_SUCCESS as cl_build_status);
 
             let spirv = self.spirv.as_ref().unwrap();
             let mut bin = spirv.to_bin().to_vec();
-            bin.extend_from_slice(libclc.source_hash());
+            bin.extend_from_slice(libclc_key);
             bin.extend_from_slice(name.to_bytes());
             bin.push(self.fast_math().into());
 
