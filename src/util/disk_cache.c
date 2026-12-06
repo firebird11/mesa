@@ -522,24 +522,37 @@ blob_get_compressed(struct disk_cache *cache, const cache_key key,
 {
    MESA_TRACE_FUNC();
 
-   /* This is what Android EGL defines as the maxValueSize in egl_cache_t
-    * class implementation.
+   /* Ask for the entry size first (a get with a too small buffer returns the
+    * stored size without copying), then fetch with exactly that size.
+    * Android's multifile blob cache (the default since Android 15) treats a
+    * get whose valueSize differs from the stored size as a mismatch: it logs
+    * a warning, drops the entry from its hot cache and returns 0, so a fixed
+    * 64 KiB buffer turned every hit into a miss plus a log line. The exact
+    * size also works with the monolithic BlobCache, and entries larger than
+    * 64 KiB no longer come back uncopied.
     */
-   const signed long max_blob_size = 64 * 1024;
-   struct blob_cache_entry *entry = malloc(max_blob_size);
+   signed long entry_size;
+   // The curly brackets are here to only trace the blob_get_cb calls
+   {
+      MESA_TRACE_SCOPE("blob_get");
+      entry_size = cache->blob_get_cb(key, CACHE_KEY_SIZE, NULL, 0);
+   }
+
+   if (entry_size <= (signed long)sizeof(struct blob_cache_entry))
+      return NULL;
+
+   struct blob_cache_entry *entry = malloc(entry_size);
    if (!entry)
       return NULL;
 
-   signed long entry_size;
-   // The curly brackets are here to only trace the blob_get_cb call
    {
       MESA_TRACE_SCOPE("blob_get");
-      entry_size = cache->blob_get_cb(key, CACHE_KEY_SIZE, entry, max_blob_size);
-   }
-
-   if (!entry_size) {
-      free(entry);
-      return NULL;
+      signed long got = cache->blob_get_cb(key, CACHE_KEY_SIZE, entry, entry_size);
+      /* The entry can change between the two calls; only take a full copy. */
+      if (got != entry_size) {
+         free(entry);
+         return NULL;
+      }
    }
 
    void *data = malloc(entry->uncompressed_size);
