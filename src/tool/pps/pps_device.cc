@@ -79,12 +79,32 @@ std::optional<DrmDevice> create_drm_device(int fd, int32_t gpu_num)
    return ret;
 }
 
+/* Qualcomm's downstream KGSL driver has no DRM node: expose its GPU as device
+ * "kgsl" (freedreno reads the counters through KGSL's perfcounter ioctls).
+ */
+static std::optional<DrmDevice> create_kgsl_device()
+{
+   int fd = open("/dev/kgsl-3d0", O_RDWR | O_CLOEXEC);
+   if (fd < 0)
+      return std::nullopt;
+
+   DrmDevice device;
+   device.fd = fd;
+   device.gpu_num = 0;
+   device.name = "kgsl";
+   return device;
+}
+
 std::vector<DrmDevice> DrmDevice::create_all()
 {
    std::vector<DrmDevice> ret = {};
 
    drmDevicePtr devices[MAX_DRM_DEVICES] = {};
    int num_devices = drmGetDevices2(0, devices, MAX_DRM_DEVICES);
+   /* KGSL GPUs sit next to an unrelated DRM device (the display, msm_drm) */
+   if (auto kgsl = create_kgsl_device())
+      ret.emplace_back(std::move(kgsl.value()));
+
    if (num_devices <= 0) {
       return ret;
    }

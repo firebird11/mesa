@@ -10,7 +10,11 @@
 
 #include <err.h>
 #include "util/perf/u_perfetto.h"
+#include <errno.h>
 #include <poll.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <time.h>
 
 #include <xf86drm.h>
 
@@ -28,6 +32,14 @@
 
 namespace pps
 {
+
+static uint64_t
+boottime_ns()
+{
+   struct timespec ts;
+   clock_gettime(CLOCK_BOOTTIME, &ts);
+   return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
 
 bool
 FreedrenoDriver::is_dump_perfcnt_preemptible() const
@@ -201,6 +213,8 @@ FreedrenoDriver::init_perfcnt()
    if (dev)
       fd_device_del(dev);
 
+   kgsl = drm_device.name == "kgsl";
+
    dev = fd_device_new(drm_device.fd);
    pipe = fd_pipe_new2(dev, FD_PIPE_3D, 0);
    dev_id = fd_pipe_dev_id(pipe);
@@ -211,7 +225,9 @@ FreedrenoDriver::init_perfcnt()
    }
    max_freq = val;
 
-   if (fd_pipe_get_param(pipe, FD_SUSPEND_COUNT, &val)) {
+   if (kgsl) {
+      has_suspend_count = false; /* KGSL counters are read through ioctls, see dump_perfcnt() */
+   } else if (fd_pipe_get_param(pipe, FD_SUSPEND_COUNT, &val)) {
       PERFETTO_ILOG("Could not get SUSPEND_COUNT");
    } else {
       suspend_count = val;
@@ -248,6 +264,12 @@ FreedrenoDriver::init_perfcnt()
 
    for (const auto &countable : countables)
       countable.resolve();
+
+   /* KGSL picks the counter and programs the select register itself; the
+    * counters are reserved while a trace runs (enable_perfcnt()).
+    */
+   if (kgsl)
+      return true;
 
    if (!configure_counters_stream()) {
       close(perfcntr_stream_fd);
@@ -289,6 +311,12 @@ FreedrenoDriver::enable_perfcnt(const uint64_t sampling_period_ns)
 {
    sampling_period_ns_ = sampling_period_ns;
 
+   if (kgsl) {
+      kgsl_get_counters();
+      kgsl_collect();
+      return;
+   }
+
    if (!io) {
       /* reconfigure counter stream: */
       configure_counters_stream();
@@ -299,6 +327,28 @@ FreedrenoDriver::enable_perfcnt(const uint64_t sampling_period_ns)
 bool
 FreedrenoDriver::dump_perfcnt()
 {
+   if (kgsl) {
+      auto last_ts = last_dump_ts;
+      last_capture_ts = last_dump_ts;
+
+      if (!kgsl_collect())
+         return false;
+
+      time = (float)(last_dump_ts - last_ts) / 1000000000.0;
+
+      /* Without the KGSL "perfcounter" sysfs switch the counters are not
+       * saved across GPU power collapse and start again from 0: skip the
+       * sampling period, like after a suspend.
+       */
+      for (const auto &s : state) {
+         if (s.value < s.last_value) {
+            PERFETTO_DLOG("KGSL: counters restarted (GPU power collapse), sample skipped");
+            return false;
+         }
+      }
+      return true;
+   }
+
    /* Note, when using perfcntr stream instead of mmio basec counter
     * reads, we can skip this (since the seqno in the data read from
     * the stream will tell us if there is a discontinuity, and the
@@ -355,6 +405,12 @@ FreedrenoDriver::dump_perfcnt()
 
 uint64_t FreedrenoDriver::next()
 {
+   if (kgsl) {
+      auto ret = last_capture_ts;
+      last_capture_ts = 0;
+      return ret;
+   }
+
    if (!io) {
       while (records.size() >= 2) {
          const FreedrenoPerfRecord &record_a = records[0];
@@ -390,11 +446,130 @@ uint64_t FreedrenoDriver::next()
 void
 FreedrenoDriver::disable_perfcnt()
 {
+   if (kgsl)
+      kgsl_put_counters();
+
    if (perfcntr_stream_fd >= 0) {
       close(perfcntr_stream_fd);
       perfcntr_stream_fd = -1;
    }
    records.clear();
+}
+
+/*
+ * KGSL
+ */
+
+static int
+kgsl_group_id(const std::string &name)
+{
+   /* KGSL_PERFCOUNTER_GROUP_* ids by Mesa's group names (they match) */
+   static const char *const groups[] = {
+      "CP", "RBBM", "PC", "VFD", "HLSQ", "VPC", "TSE", "RAS", "UCHE", "TP",
+      "SP", "RB", "PWR", "VBIF", "VBIF_PWR", "MH", "PA_SU", "SQ", "SX", "TCF",
+      "TCM", "TCR", "L2", "VSC", "CCU", "LRZ", "CMP",
+   };
+   for (unsigned i = 0; i < ARRAY_SIZE(groups); i++) {
+      if (name == groups[i])
+         return i;
+   }
+   return -1;
+}
+
+#define KGSL_PERFCOUNTER_SYSFS "/sys/class/kgsl/kgsl-3d0/perfcounter"
+
+/* KGSL refuses counter reads (EPERM) unless its "perfcounter" switch is on
+ * (otherwise counters are zapped across context switches). Qualcomm's
+ * ueventd/sepolicy make it writable by the shell user, which runs
+ * gpu_counter_producer: turn it on for the trace, restore it afterwards.
+ * Returns the previous state.
+ */
+static bool
+kgsl_set_perfcounter(bool enable)
+{
+   char prev = 0;
+   FILE *f = fopen(KGSL_PERFCOUNTER_SYSFS, "r+");
+   if (!f) {
+      PERFETTO_ELOG("KGSL: cannot open %s: %s", KGSL_PERFCOUNTER_SYSFS, strerror(errno));
+      return false;
+   }
+   prev = fgetc(f);
+   rewind(f);
+   if (fputs(enable ? "1" : "0", f) < 0 || fflush(f))
+      PERFETTO_ELOG("KGSL: cannot write %s: %s", KGSL_PERFCOUNTER_SYSFS, strerror(errno));
+   fclose(f);
+   return prev == '1';
+}
+
+void
+FreedrenoDriver::kgsl_get_counters()
+{
+   kgsl_put_counters();
+   kgsl_perfcounter_was_on = kgsl_set_perfcounter(true);
+
+   for (const auto &countable : countables) {
+      struct kgsl_perfcounter_read_group read = {};
+      int group = kgsl_group_id(countable.group);
+      const struct fd_perfcntr_countable *c = state[countable.id].countable;
+
+      state[countable.id].idx = ~0u;
+      state[countable.id].value = state[countable.id].last_value = 0;
+
+      struct kgsl_perfcounter_get get = {};
+      get.groupid = group;
+      get.countable = c->selector;
+      if (group < 0 ||
+          ioctl(drm_device.fd, IOCTL_KGSL_PERFCOUNTER_GET, &get)) {
+         /* no free counter in the group: this countable reads as 0 */
+         PERFETTO_ELOG("KGSL: could not reserve %s/%s", countable.group.c_str(),
+                       countable.name.c_str());
+         continue;
+      }
+
+      read.groupid = get.groupid;
+      read.countable = get.countable;
+      state[countable.id].idx = kgsl_reads.size();
+      kgsl_reads.push_back(read);
+   }
+}
+
+void
+FreedrenoDriver::kgsl_put_counters()
+{
+   if (!kgsl_reads.empty() && !kgsl_perfcounter_was_on)
+      kgsl_set_perfcounter(false);
+
+   for (const auto &read : kgsl_reads) {
+      struct kgsl_perfcounter_put put = {};
+      put.groupid = read.groupid;
+      put.countable = read.countable;
+      ioctl(drm_device.fd, IOCTL_KGSL_PERFCOUNTER_PUT, &put);
+   }
+   kgsl_reads.clear();
+}
+
+/* Read all reserved counters and record the time (CLOCK_BOOTTIME ns). */
+bool
+FreedrenoDriver::kgsl_collect()
+{
+   if (!kgsl_reads.empty()) {
+      struct kgsl_perfcounter_read req = {};
+      req.reads = kgsl_reads.data();
+      req.count = kgsl_reads.size();
+      if (ioctl(drm_device.fd, IOCTL_KGSL_PERFCOUNTER_READ, &req)) {
+         PERFETTO_ELOG("KGSL: perfcounter read failed: %s", strerror(errno));
+         return false;
+      }
+   }
+
+   last_dump_ts = boottime_ns();
+
+   for (auto &s : state) {
+      s.last_value = s.value;
+      if (s.idx != ~0u)
+         s.value = kgsl_reads[s.idx].value;
+   }
+   return true;
 }
 
 /*
@@ -603,6 +778,9 @@ FreedrenoDriver::gpu_clock_id() const
 {
    static uint32_t gpu_clock_id;
 
+   if (kgsl)
+      return perfetto::protos::pbzero::BUILTIN_CLOCK_BOOTTIME;
+
    if (!gpu_clock_id) {
       /* Note: clock_id's below 128 are reserved.. for custom clock sources,
        * using the hash of a namespaced string is the recommended approach.
@@ -626,6 +804,8 @@ FreedrenoDriver::gpu_timestamp_ticks() const
 uint64_t
 FreedrenoDriver::gpu_timestamp() const
 {
+   if (kgsl)
+      return boottime_ns();
    return fd_ticks_to_ns(gpu_timestamp_ticks());
 }
 

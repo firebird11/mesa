@@ -40,6 +40,7 @@ std::unordered_map<std::string, std::unique_ptr<Driver>> create_supported_driver
 
 #ifdef PPS_FREEDRENO
    map.emplace("msm", std::make_unique<FreedrenoDriver>());
+   map.emplace("kgsl", std::make_unique<FreedrenoDriver>());
 #endif // PPS_FREEDRENO
 
 #ifdef PPS_INTEL

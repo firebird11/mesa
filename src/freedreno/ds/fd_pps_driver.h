@@ -7,6 +7,7 @@
 
 #include "pps/pps_driver.h"
 #include "drm-uapi/msm_drm.h"
+#include "freedreno/vulkan/msm_kgsl.h"
 
 extern "C" {
 struct fd_dev_id;
@@ -71,6 +72,17 @@ private:
     * readback.
     */
    int perfcntr_stream_fd = -1;
+
+   /**
+    * KGSL (downstream kernel): counters are reserved and read through the
+    * perfcounter ioctls, timestamps are CLOCK_BOOTTIME.
+    */
+   bool kgsl = false;
+   bool kgsl_perfcounter_was_on = false;
+   std::vector<struct kgsl_perfcounter_read_group> kgsl_reads;
+   void kgsl_get_counters();
+   void kgsl_put_counters();
+   bool kgsl_collect();
 
    /**
     * The configured sampling period
@@ -159,6 +171,7 @@ private:
                           const uint64_t *record_b) const;
 
    private:
+      friend class FreedrenoDriver; /* KGSL path reserves counters by group/name */
 
       uint64_t get_value() const;
 
