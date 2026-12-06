@@ -179,9 +179,13 @@ private:
       FreedrenoDriver *d;
       std::string group;
       std::string name;
+
+      /* KGSL only: countable outside Mesa's tables (e.g. GBIF), by selector */
+      int raw_selector = -1;
    };
 
    Countable countable(std::string group, std::string name);
+   Countable kgsl_countable(std::string group, std::string name, uint32_t selector);
 
    std::vector<Countable> countables;
 

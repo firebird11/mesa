@@ -320,17 +320,24 @@ FreedrenoDriver::setup_a6xx_counters()
       }
    );
 
-   /* Reads from KGSL_PERFCOUNTER_GROUP_VBIF countable=63 */
-   // counter("Read Total (Bytes/sec)", Counter::Units::Byte, [=]() {
-   //       return  * (1.f / time);
-   //    }
-   // );
+   if (kgsl && fd_dev_gpu_id(dev_id) != 630) {
+      /* GBIF (a6xx except a630, which has a VBIF): AXI data beats on both
+       * ports, as KGSL's own bus DCVS counts them; 32 bytes per beat.
+       */
+      auto GBIF_AXI0_READ_DATA_TOTAL_BEATS = kgsl_countable("VBIF", "GBIF_AXI0_READ_DATA_TOTAL_BEATS", 34);
+      auto GBIF_AXI1_READ_DATA_TOTAL_BEATS = kgsl_countable("VBIF", "GBIF_AXI1_READ_DATA_TOTAL_BEATS", 35);
+      auto GBIF_AXI0_WRITE_DATA_TOTAL_BEATS = kgsl_countable("VBIF", "GBIF_AXI0_WRITE_DATA_TOTAL_BEATS", 46);
+      auto GBIF_AXI1_WRITE_DATA_TOTAL_BEATS = kgsl_countable("VBIF", "GBIF_AXI1_WRITE_DATA_TOTAL_BEATS", 47);
 
-   /* Reads from KGSL_PERFCOUNTER_GROUP_VBIF countable=84 */
-   // counter("Write Total (Bytes/sec)", Counter::Units::Byte, [=]() {
-   //       return  * (1.f / time);
-   //    }
-   // );
+      counter("Read Total (Bytes/sec)", Counter::Units::Byte, [=]() {
+            return (GBIF_AXI0_READ_DATA_TOTAL_BEATS + GBIF_AXI1_READ_DATA_TOTAL_BEATS) * 32 * (1.f / time);
+         }
+      );
+      counter("Write Total (Bytes/sec)", Counter::Units::Byte, [=]() {
+            return (GBIF_AXI0_WRITE_DATA_TOTAL_BEATS + GBIF_AXI1_WRITE_DATA_TOTAL_BEATS) * 32 * (1.f / time);
+         }
+      );
+   }
 
    /* Cannot get PERF_CMPDECMP_VBIF_READ_DATA countable */
    // counter("Texture Memory Read BW (Bytes/Second)", Counter::Units::Byte, [=]() {

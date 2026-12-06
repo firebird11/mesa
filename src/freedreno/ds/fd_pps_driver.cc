@@ -511,13 +511,14 @@ FreedrenoDriver::kgsl_get_counters()
       struct kgsl_perfcounter_read_group read = {};
       int group = kgsl_group_id(countable.group);
       const struct fd_perfcntr_countable *c = state[countable.id].countable;
+      uint32_t selector = countable.raw_selector >= 0 ? countable.raw_selector : c->selector;
 
       state[countable.id].idx = ~0u;
       state[countable.id].value = state[countable.id].last_value = 0;
 
       struct kgsl_perfcounter_get get = {};
       get.groupid = group;
-      get.countable = c->selector;
+      get.countable = selector;
       if (group < 0 ||
           ioctl(drm_device.fd, IOCTL_KGSL_PERFCOUNTER_GET, &get)) {
          /* no free counter in the group: this countable reads as 0 */
@@ -580,6 +581,15 @@ FreedrenoDriver::Countable
 FreedrenoDriver::countable(std::string group, std::string name)
 {
    auto countable = Countable(this, group, name);
+   countables.emplace_back(countable);
+   return countable;
+}
+
+FreedrenoDriver::Countable
+FreedrenoDriver::kgsl_countable(std::string group, std::string name, uint32_t selector)
+{
+   auto countable = Countable(this, group, name);
+   countable.raw_selector = selector;
    countables.emplace_back(countable);
    return countable;
 }
@@ -714,6 +724,9 @@ FreedrenoDriver::Countable::collect() const
 void
 FreedrenoDriver::Countable::resolve() const
 {
+   if (raw_selector >= 0)
+      return; /* KGSL assigns the counter */
+
    for (unsigned i = 0; i < d->num_perfcntrs; i++) {
       const struct fd_perfcntr_group *g = &d->perfcntrs[i];
       if (group != g->name)
