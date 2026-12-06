@@ -209,6 +209,13 @@ $(eval $(call mesa3d-lib,$(MESA_LIBGBM_NAME),,MESA3D_LIBGBM_BIN,$(MESA3D_TOP)/sr
 $(eval $(call mesa3d-lib,dri_gbm,,MESA3D_DRI_GBM_BIN))
 endif
 
+ifneq ($(filter true, $(BOARD_MESA3D_BUILD_LIBGPUDATAPRODUCER)),)
+# Module 'libgpudataproducer', produces '/vendor/lib{64}/libgpudataproducer.so':
+# the pps GPU counter producer AOSP's gpu_counter_producer loads for Perfetto
+# gpu.counters / AGI. Needs -Dperfetto=true and a -Ddatasources= entry.
+$(eval $(call mesa3d-lib,libgpudataproducer,,MESA3D_GPUDATAPRODUCER_BIN))
+endif
+
 #-------------------------------------------------------------------------------
 
 endif
