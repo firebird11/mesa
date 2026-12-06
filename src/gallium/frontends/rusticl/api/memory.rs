@@ -861,7 +861,12 @@ fn validate_image_desc(
                 .unwrap() as usize;
             // shortcut: the pitch cap is taken as bytes, like Qualcomm's OpenCL (also 64) and
             // TFLite's GPU delegate do; the spec says pixels. Fine for freedreno (64 B linear).
-            if desc.image_row_pitch % pitch_alignment != 0 {
+            // The byte check above no longer implies that the pitch is a whole number of
+            // elements (3-component formats: 3, 6 or 12 B), and the driver gets it in elements.
+            if desc.image_row_pitch % pitch_alignment != 0
+                || desc.image_row_pitch % elem_size != 0
+                || desc.image_row_pitch < desc.image_width * elem_size
+            {
                 return Err(err);
             }
         }

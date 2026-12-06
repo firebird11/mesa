@@ -15,6 +15,8 @@
 #include <string.h>
 
 #include "c11/threads.h"
+#include "util/build_id.h"
+#include "util/log.h"
 #include "util/macros.h"
 
 #include "clc.h"
@@ -23,15 +25,47 @@
 
 static struct clc_llvm_funcs funcs;
 static bool loaded;
+static const char *load_error = "not found";
 static once_flag load_once = ONCE_FLAG_INIT;
 
 static void *
 try_open(const char *path)
 {
    void *h = path && *path ? dlopen(path, RTLD_NOW | RTLD_LOCAL) : NULL;
-   if (!h && path && *path && getenv("CLC_LLVM_DEBUG"))
-      fprintf(stderr, "clc: %s\n", dlerror());
+   if (!h && path && *path)
+      mesa_logd("clc: %s", dlerror());
    return h;
+}
+
+/* The driver's compiler cache is keyed on CLC_LLVM_ID, and struct layouts
+ * (clc_compile_args, clc_binary, struct set) cross the library boundary, so
+ * only the libclc_llvm.so this driver was built with may be used: a stale one
+ * (CLC_LLVM_LIB, the fallback path, a bind mount left from another build)
+ * would poison the cache or crash.
+ */
+static bool
+is_paired_build(const void *sym)
+{
+#if HAVE_BUILD_ID && CLC_LLVM_ID_IS_BUILD_ID
+   const struct build_id_note *note = build_id_find_nhdr_for_addr(sym);
+   if (!note) {
+      /* can't tell (no note found for the mapping): don't refuse on that */
+      mesa_logd("clc: no build id found for %s, not checked", CLC_LLVM_LIB_NAME);
+      return true;
+   }
+
+   const uint8_t *id = build_id_data(note);
+   unsigned len = build_id_length(note);
+   char hex[2 * 64 + 1];
+   if (len * 2 != strlen(CLC_LLVM_ID) || len * 2 >= sizeof(hex))
+      return false;
+   for (unsigned i = 0; i < len; i++)
+      snprintf(hex + 2 * i, 3, "%02x", id[i]);
+   return strcmp(hex, CLC_LLVM_ID) == 0;
+#else
+   (void)sym;
+   return true;
+#endif
 }
 
 static void
@@ -53,12 +87,24 @@ load(void)
    if (!h)
       h = try_open(CLC_LLVM_LIB_FALLBACK);
 #endif
-   if (!h)
+   if (!h) {
+      mesa_loge("clc: OpenCL C compiler library %s not found", CLC_LLVM_LIB_NAME);
       return;
+   }
 
+   /* never dlclose: its static constructors (LLVM's) have run and registered atexit handlers */
    clc_llvm_load_fn fn = (clc_llvm_load_fn)dlsym(h, CLC_LLVM_LOAD_SYMBOL);
-   /* never dlclose: LLVM keeps global state and registers atexit handlers */
-   loaded = fn && fn(&funcs, clc_debug_flags());
+   if (!fn) {
+      load_error = "has no " CLC_LLVM_LOAD_SYMBOL;
+   } else if (!is_paired_build((const void *)fn)) {
+      load_error = "is from another build (build id != " CLC_LLVM_ID ")";
+   } else {
+      loaded = fn(&funcs, clc_debug_flags());
+      if (!loaded)
+         load_error = "failed to initialize";
+   }
+   if (!loaded)
+      mesa_loge("clc: OpenCL C compiler library %s %s", CLC_LLVM_LIB_NAME, load_error);
 }
 
 static bool
@@ -66,7 +112,7 @@ ensure_loaded(const struct clc_logger *logger)
 {
    call_once(&load_once, load);
    if (!loaded && logger)
-      clc_error(logger, "OpenCL C compiler library %s not found", CLC_LLVM_LIB_NAME);
+      clc_error(logger, "OpenCL C compiler library %s %s", CLC_LLVM_LIB_NAME, load_error);
    return loaded;
 }
 

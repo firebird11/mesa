@@ -144,9 +144,12 @@ fd6_layout_tex2d_from_buf(struct fdl_layout *layout,
    /* Images from buffers are only sampled or used as storage images, which
     * need 64 B pitch alignment; fdl's 16 px minimum for cpp > 4 is for GMEM
     * stores. Lay out with the pitch rounded up, then use the real pitch.
+    * 1024 B covers what fdl asks of every cpp, including the 3-component
+    * formats (cpp 12: 1024 B); with less fdl6_layout_image() fails and, with
+    * asserts off, the layout keeps no slice offset.
     */
    uint32_t pitch = explicit_layout.pitch;
-   explicit_layout.pitch = align(pitch, 256);
+   explicit_layout.pitch = align(pitch, 1024);
    ASSERTED bool ret = fdl6_layout_image(layout, info, &params, &explicit_layout);
    assert(ret && pitch % 64 == 0);
    layout->pitch0 = pitch;
