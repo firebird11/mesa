@@ -37,6 +37,7 @@ use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::ops::Deref;
 use std::os::raw::*;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::OnceLock;
@@ -61,11 +62,38 @@ pub struct DeviceBase {
     reusable_ctx: Mutex<Vec<PipeContext>>,
 }
 
+/// See [`Device::hold_lib_clc`].
+pub struct LibClcHold(&'static Device);
+
+impl Drop for LibClcHold {
+    fn drop(&mut self) {
+        let unused = {
+            let mut lib_clc = self.0.lib_clc.lock().unwrap();
+            lib_clc.0 -= 1;
+            if lib_clc.0 == 0 { lib_clc.1.take() } else { None }
+        };
+        if let Some(nir) = unused {
+            drop(nir);
+            // hand the freed NIR (tens of MB of small allocations) back to the system now
+            #[cfg(target_os = "android")]
+            unsafe {
+                unsafe extern "C" {
+                    fn mallopt(param: c_int, value: c_int) -> c_int;
+                }
+                const M_PURGE: c_int = -101;
+                mallopt(M_PURGE, 0);
+            }
+        }
+    }
+}
+
 pub struct Device {
     pub base: CLObjectBase<CL_INVALID_DEVICE>,
     dev_base: DeviceBase,
-    /// loaded on first use: programs built from Qualcomm binaries never need it
-    lib_clc: OnceLock<Option<NirShader>>,
+    /// libclc as NIR: loaded by the first kernel cache miss of a build and freed when the last
+    /// build holding it ends, like a vendor driver that keeps no compiler state between builds.
+    /// (holders, loaded libclc)
+    lib_clc: Mutex<(usize, Option<Arc<NirShader>>)>,
     /// identifies libclc for kernel cache keys without loading it (cache hits never need libclc)
     lib_clc_key: OnceLock<Option<[u8; 32]>>,
 }
@@ -1573,48 +1601,57 @@ impl Device {
         Some(Device {
             base: CLObjectBase::new_no_dispatch(RusticlTypes::Device),
             dev_base: dev_base,
-            lib_clc: OnceLock::new(),
+            lib_clc: Mutex::new((0, None)),
             lib_clc_key: OnceLock::new(),
         })
     }
 
-    /// libclc as NIR, loaded on first use (~0.7 s on a phone; only source kernels need it).
-    pub fn lib_clc(&self) -> Result<&NirShader, &'static CStr> {
-        self.lib_clc
-            .get_or_init(|| {
-                // Libclc depends on a few caps which must always be enabled. At runtime we should
-                // never actually pass relevant functionality down to drivers, so this should be
-                // fine.
-                let mut spirv_to_nir_opts = self.spirv_to_nir_opts();
+    /// libclc as NIR, loaded on first use (~0.8 s and ~70 MB the first time, ~45 ms / ~23 MB from
+    /// the disk cache). Stays loaded while a [`LibClcHold`] exists; only source kernels need it.
+    pub fn lib_clc(&self) -> Result<Arc<NirShader>, &'static CStr> {
+        let mut lib_clc = self.lib_clc.lock().unwrap();
+        if let Some(nir) = &lib_clc.1 {
+            return Ok(nir.clone());
+        }
 
-                let mut spirv_caps = *spirv_to_nir_opts.caps;
-                spirv_caps.Float64 = true;
-                spirv_caps.Int64 = true;
-                spirv_caps.GenericPointer = true;
-                spirv_to_nir_opts.caps = &spirv_caps;
+        // Libclc depends on a few caps which must always be enabled. At runtime we should
+        // never actually pass relevant functionality down to drivers, so this should be
+        // fine.
+        let mut spirv_to_nir_opts = self.spirv_to_nir_opts();
 
-                let lib_clc = spirv::SPIRVBin::get_lib_clc(self.screen(), spirv_to_nir_opts);
-                match &lib_clc {
-                    None => eprintln!(
-                        "Libclc failed to load. Please make sure it is installed and provides
-                        spirv-mesa3d-.spv and/or spirv64-mesa3d-.spv"
-                    ),
-                    Some(libclc) => {
-                        if !libclc.has_function(c"__clc_mesa_libclc_version") {
-                            rusticl_warn_once!(
-                                "Patched Mesa libclc not detected. Upstream libclc may contain \
-                                known bugs or breaking changes and isn't guaranteed to work \
-                                reliably. Please visit \
-                                https://gitlab.freedesktop.org/karolherbst/mesa-libclc for more \
-                                information."
-                            );
-                        }
-                    }
-                }
-                lib_clc
-            })
-            .as_ref()
-            .ok_or(c"libclc failed to load")
+        let mut spirv_caps = *spirv_to_nir_opts.caps;
+        spirv_caps.Float64 = true;
+        spirv_caps.Int64 = true;
+        spirv_caps.GenericPointer = true;
+        spirv_to_nir_opts.caps = &spirv_caps;
+
+        let Some(nir) = spirv::SPIRVBin::get_lib_clc(self.screen(), spirv_to_nir_opts) else {
+            eprintln!(
+                "Libclc failed to load. Please make sure it is installed and provides
+                spirv-mesa3d-.spv and/or spirv64-mesa3d-.spv"
+            );
+            return Err(c"libclc failed to load");
+        };
+        if !nir.has_function(c"__clc_mesa_libclc_version") {
+            rusticl_warn_once!(
+                "Patched Mesa libclc not detected. Upstream libclc may contain \
+                known bugs or breaking changes and isn't guaranteed to work \
+                reliably. Please visit \
+                https://gitlab.freedesktop.org/karolherbst/mesa-libclc for more \
+                information."
+            );
+        }
+        let nir = Arc::new(nir);
+        // without a holder nobody would free it: keep the old load-once behaviour then
+        lib_clc.1 = Some(nir.clone());
+        Ok(nir)
+    }
+
+    /// Keeps libclc loaded (once something loads it) until the returned guard and every other
+    /// hold are dropped.
+    pub fn hold_lib_clc(&'static self) -> LibClcHold {
+        self.lib_clc.lock().unwrap().0 += 1;
+        LibClcHold(self)
     }
 
     /// Cache key part for libclc, see `nir_libclc_cache_key`. Loading libclc as NIR costs

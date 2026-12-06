@@ -1555,7 +1555,7 @@ pub(super) fn convert_spirv_to_nir(
                 nir.print();
             }
 
-            let (mut args, nir) = compile_nir_to_args(dev, nir, args, lib_clc, build.fast_math())?;
+            let (mut args, nir) = compile_nir_to_args(dev, nir, args, &lib_clc, build.fast_math())?;
             let (default_build, optimized) = compile_nir_remaining(dev, nir, &args, name);
 
             for build in [Some(&default_build), optimized.as_ref()].into_iter() {

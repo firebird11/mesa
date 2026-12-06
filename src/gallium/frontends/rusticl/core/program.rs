@@ -152,6 +152,8 @@ impl ProgramBuild {
     }
 
     fn rebuild_kernels(&mut self, devs: &[&'static Device], is_src: bool) {
+        // libclc, if a cache miss loads it, stays for all kernels of this build, then goes
+        let _lib_clc: Vec<_> = devs.iter().map(|dev| dev.hold_lib_clc()).collect();
         let mut kernels: Vec<_> = self
             .builds_by_device
             .values()
@@ -306,7 +308,7 @@ impl DeviceProgramBuild {
                     .screen
                     .nir_shader_compiler_options(mesa_shader_stage::MESA_SHADER_COMPUTE),
                 device.spirv_to_nir_opts(),
-                device.lib_clc()?,
+                &*device.lib_clc()?,
                 log.as_mut(),
             )
             .ok_or(c"spirv_to_nir failed");
