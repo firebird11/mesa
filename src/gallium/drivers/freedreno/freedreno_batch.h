@@ -55,6 +55,9 @@ struct fd_batch_subpass {
    double clear_depth;
    unsigned clear_stencil;
 
+   /* A6XX: this subpass's LRZ clear may use LRZ fast clear (FC_ENABLE) */
+   bool lrz_fc;
+
    /**
     * The number of draws emitted to this subpass.  If it is greater than
     * zero, a clear triggers creating a new subpass (because clears must
