@@ -2159,7 +2159,12 @@ tu_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
    *pInstance = tu_instance_to_handle(instance);
 
 #ifdef HAVE_PERFETTO
-   tu_perfetto_init();
+   /* Only processes asked to trace (MESA_GPU_TRACES / debug.mesa.gpu.traces
+    * = perfetto) connect to traced and start perfetto's thread.
+    */
+   u_trace_state_init();
+   if (u_trace_is_enabled(U_TRACE_TYPE_PERFETTO))
+      tu_perfetto_init();
 #endif
 
    util_gpuvis_init();
