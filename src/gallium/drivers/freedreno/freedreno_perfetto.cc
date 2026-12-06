@@ -20,6 +20,12 @@ static uint64_t next_clock_sync_ns; /* cpu time of next clk sync */
  * the GPU traces with timestamps before this.
  */
 static uint64_t sync_gpu_ts;
+/* The emitted GPU clock is the raw GPU time plus this, re-anchored to the CPU
+ * clock at every sync: monotonic even where the GPU counter restarts when the
+ * GPU powers up (KGSL on a6xx), which a raw-GPU-time clock would not be.
+ */
+static int64_t gpu_ts_offset;
+static uint64_t sync_cpu_ts;
 static simple_mtx_t clock_sync_mtx = SIMPLE_MTX_INITIALIZER;
 
 struct FdRenderpassTraits : public perfetto::DefaultDataSourceTraits {
@@ -112,7 +118,7 @@ sync_timestamp(struct fd_context *ctx)
    if (cpu_ts < next_clock_sync_ns)
       return;
 
-   if (fd_pipe_get_param(ctx->pipe, FD_TIMESTAMP, &gpu_ts)) {
+   if (fd_pipe_get_param(ctx->pipe, FD_TIMESTAMP_SYNC, &gpu_ts)) {
       PERFETTO_ELOG("Could not sync CPU and GPU clocks");
       return;
    }
@@ -130,9 +136,11 @@ sync_timestamp(struct fd_context *ctx)
       FdRenderpassDataSource::Trace([=](auto tctx) {
          MesaRenderpassDataSource<FdRenderpassDataSource,
                                  FdRenderpassTraits>::EmitClockSync(tctx, cpu_ts,
-                                                                     gpu_ts, cpu_clock_id,
+                                                                     cpu_ts, cpu_clock_id,
                                                                      gpu_clock_id);
+         gpu_ts_offset = cpu_ts - gpu_ts;
          sync_gpu_ts = gpu_ts;
+         sync_cpu_ts = cpu_ts;
          next_clock_sync_ns = cpu_ts + 30000000;
       });
    }
@@ -146,6 +154,12 @@ stage_end(struct pipe_context *pctx, uint64_t ts_ns, enum fd_stage_id stage)
    struct fd_context *ctx = fd_context(pctx);
    struct fd_perfetto_state *p = &ctx->perfetto;
 
+   /* A stage that maps to more than 1 s before the last sync ran in a later
+    * GPU power cycle than that sync (the counter restarted): sync again now.
+    */
+   if (ts_ns + gpu_ts_offset + 1000000000ll < sync_cpu_ts)
+      next_clock_sync_ns = 0;
+
    sync_timestamp(ctx);
 
    FdRenderpassDataSource::Trace([=](FdRenderpassDataSource::TraceContext tctx) {
@@ -156,7 +170,7 @@ stage_end(struct pipe_context *pctx, uint64_t ts_ns, enum fd_stage_id stage)
 
       auto packet = tctx.NewTracePacket();
 
-      packet->set_timestamp(p->start_ts[stage]);
+      packet->set_timestamp(p->start_ts[stage] + gpu_ts_offset);
       packet->set_timestamp_clock_id(gpu_clock_id);
 
       auto event = packet->set_gpu_render_stage_event();

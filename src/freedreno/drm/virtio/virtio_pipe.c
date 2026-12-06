@@ -76,6 +76,7 @@ virtio_pipe_get_param(struct fd_pipe *pipe, enum fd_param_id param,
       *value = virtio_dev->vdrm->caps.u.msm.max_freq;
       return 0;
    case FD_TIMESTAMP:
+   case FD_TIMESTAMP_SYNC:
       return query_param(pipe, MSM_PARAM_TIMESTAMP, value);
    case FD_NR_PRIORITIES:
       *value = virtio_dev->vdrm->caps.u.msm.priorities;

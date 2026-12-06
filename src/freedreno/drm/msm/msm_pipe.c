@@ -60,6 +60,7 @@ msm_pipe_get_param(struct fd_pipe *pipe, enum fd_param_id param,
    case FD_MAX_FREQ:
       return query_param(pipe, MSM_PARAM_MAX_FREQ, value);
    case FD_TIMESTAMP:
+   case FD_TIMESTAMP_SYNC:
       return query_param(pipe, MSM_PARAM_TIMESTAMP, value);
    case FD_NR_PRIORITIES:
       return query_param(pipe, MSM_PARAM_PRIORITIES, value);

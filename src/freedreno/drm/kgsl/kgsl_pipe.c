@@ -268,6 +268,100 @@ kgsl_gpu_timestamp(struct fd_pipe *pipe)
    return kgsl_ns_to_ticks(ns > 0 ? ns : 0);
 }
 
+/* KGSL has no "read the GPU clock" call, and on a6xx its always-on counter is
+ * not the CPU timer and restarts at 0 whenever the GPU powers up. A tiny
+ * profiled submission gets the always-on tick and CLOCK_REALTIME sampled
+ * together (IRQs off) when KGSL queues it (KGSL_CMDBATCH_PROFILING_KTIME would
+ * give local_clock(), not a userspace clock); extrapolate that pair to now
+ * (both count the 19.2 MHz XO, and the GPU stays powered across this).
+ * Uses its own context so the pipe's context and fences are untouched.
+ */
+static int
+kgsl_pipe_timestamp_sync(struct kgsl_pipe *kgsl_pipe, uint64_t *value)
+{
+    struct fd_device *dev = kgsl_pipe->base.dev;
+    int ret = -1;
+
+    simple_mtx_lock(&kgsl_pipe->sync_lock);
+
+    if (!kgsl_pipe->sync_bo) {
+        struct kgsl_drawctxt_create req = { .flags = KGSL_PIPE_CTX_FLAGS };
+        if (kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req))
+            goto out;
+        kgsl_pipe->sync_ctx_id = req.drawctxt_id;
+        kgsl_pipe->sync_bo = fd_bo_new(dev, 4096, FD_BO_CACHED_COHERENT, "kgsl-ts");
+        if (!kgsl_pipe->sync_bo || !fd_bo_map(kgsl_pipe->sync_bo)) {
+            struct kgsl_drawctxt_destroy destroy = { .drawctxt_id = req.drawctxt_id };
+            kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &destroy);
+            if (kgsl_pipe->sync_bo)
+                fd_bo_del(kgsl_pipe->sync_bo);
+            kgsl_pipe->sync_bo = NULL;
+            goto out;
+        }
+        /* pkt7 CP_NOP, no payload */
+        ((uint32_t *)fd_bo_map(kgsl_pipe->sync_bo))[0] = 0x70108000;
+    }
+
+    struct fd_bo *bo = kgsl_pipe->sync_bo;
+    const uint32_t prof_off = 64;
+    struct kgsl_cmdbatch_profiling_buffer *prof =
+        (struct kgsl_cmdbatch_profiling_buffer *)((char *)fd_bo_map(bo) + prof_off);
+    memset(prof, 0, sizeof(*prof));
+
+    struct kgsl_command_object cmd = {
+        .gpuaddr = bo->iova,
+        .size = 4,
+        .flags = KGSL_CMDLIST_IB,
+    };
+    struct kgsl_command_object obj = {
+        .offset = prof_off,
+        .gpuaddr = bo->iova,
+        .size = sizeof(*prof),
+        .flags = KGSL_OBJLIST_MEMOBJ | KGSL_OBJLIST_PROFILE,
+        .id = bo->handle,
+    };
+    struct kgsl_gpu_command submit = {
+        .flags = KGSL_CMDBATCH_PROFILING,
+        .cmdlist = (uintptr_t)&cmd,
+        .cmdsize = sizeof(cmd),
+        .numcmds = 1,
+        .objlist = (uintptr_t)&obj,
+        .objsize = sizeof(obj),
+        .numobjs = 1,
+        .context_id = kgsl_pipe->sync_ctx_id,
+    };
+    if (kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_GPU_COMMAND, &submit)) {
+        ERROR_MSG("timestamp submit failed: %s", strerror(errno));
+        goto out;
+    }
+
+    struct kgsl_device_waittimestamp_ctxtid wait = {
+        .context_id = kgsl_pipe->sync_ctx_id,
+        .timestamp = submit.timestamp,
+        .timeout = 1000,
+    };
+    if (kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID, &wait)) {
+        ERROR_MSG("timestamp wait failed: %s", strerror(errno));
+        goto out;
+    }
+    if (!prof->gpu_ticks_queued) {
+        ERROR_MSG("timestamp submit has no profiling data");
+        goto out;
+    }
+
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    int64_t since_ns = (now.tv_sec - (int64_t)prof->wall_clock_s) * 1000000000ll +
+                       (now.tv_nsec - (int64_t)prof->wall_clock_ns);
+    /* ns -> 19.2 MHz ticks */
+    *value = prof->gpu_ticks_queued + since_ns * 192 / 10000;
+    ret = 0;
+
+out:
+    simple_mtx_unlock(&kgsl_pipe->sync_lock);
+    return ret;
+}
+
 static int
 kgsl_pipe_get_param(struct fd_pipe *pipe, enum fd_param_id param,
                     uint64_t *value)
@@ -315,6 +409,8 @@ kgsl_pipe_get_param(struct fd_pipe *pipe, enum fd_param_id param,
    case FD_TIMESTAMP:
       *value = kgsl_gpu_timestamp(pipe);
       return 0;
+   case FD_TIMESTAMP_SYNC:
+      return kgsl_pipe_timestamp_sync(kgsl_pipe, value);
    case FD_CTX_FAULTS: {
       enum fd_reset_status st;
       if (!kgsl_reset_status(pipe, &st)) {
@@ -430,6 +526,12 @@ kgsl_pipe_destroy(struct fd_pipe *pipe)
 
     fd_pipe_sp_ringpool_fini(pipe);
     kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &req);
+    if (kgsl_pipe->sync_bo) {
+        struct kgsl_drawctxt_destroy ts_req = { .drawctxt_id = kgsl_pipe->sync_ctx_id };
+        kgsl_pipe_safe_ioctl(pipe->dev->fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &ts_req);
+        fd_bo_del(kgsl_pipe->sync_bo);
+    }
+    simple_mtx_destroy(&kgsl_pipe->sync_lock);
     free(kgsl_pipe);
 }
 
@@ -486,6 +588,7 @@ struct fd_pipe *kgsl_pipe_new(struct fd_device *dev, enum fd_pipe_id id,
     pipe = &kgsl_pipe->base;
     pipe->dev = dev;
     pipe->funcs = &pipe_funcs;
+    simple_mtx_init(&kgsl_pipe->sync_lock, mtx_plain);
 
     struct kgsl_devinfo info;
     if(kgsl_get_prop(dev->fd, KGSL_PROP_DEVICE_INFO, &info, sizeof(info)))

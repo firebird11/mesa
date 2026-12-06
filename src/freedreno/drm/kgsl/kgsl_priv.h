@@ -55,6 +55,10 @@ struct kgsl_pipe {
     /* KGSL only reports the worst reset since the last query; keep counts for
      * FD_CTX_FAULTS / FD_GLOBAL_FAULTS. */
     uint64_t ctx_faults, global_faults;
+    /* FD_TIMESTAMP_SYNC: own context + NOP IB / profiling buffer, made on first use */
+    simple_mtx_t sync_lock;
+    uint32_t sync_ctx_id;
+    struct fd_bo *sync_bo;
 };
 FD_DEFINE_CAST(fd_pipe, kgsl_pipe);
 
