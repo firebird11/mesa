@@ -291,7 +291,7 @@ get_fourcc_from_hal_format(int native)
    case HAL_PIXEL_FORMAT_R8_UNORM:
       return DRM_FORMAT_R8;
    case HAL_PIXEL_FORMAT_RG_88:
-      return DRM_FORMAT_RG88;
+      return DRM_FORMAT_GR88;
    case HAL_PIXEL_FORMAT_R16_UINT:
       return DRM_FORMAT_R16;
    case HAL_PIXEL_FORMAT_R16G16_UINT:
