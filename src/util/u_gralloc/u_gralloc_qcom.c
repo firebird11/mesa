@@ -91,6 +91,28 @@ fallback_gralloc_get_yuv_info(struct u_gralloc *gralloc,
    if (out->num_planes == 3)
       out->offsets[2] -= base_y;
 
+   /* A UBWC NV12/NV21 buffer is laid out as Y meta, Y data, UV meta, UV
+    * data (gralloc's GetYuvUbwcSPPlaneInfo), and ycbcr.cb points at the UV
+    * data. The driver lays out each UBWC plane as its metadata followed by
+    * its data from the plane offset, so plane 0 starts at offset 0 (the Y
+    * meta) and plane 1 must start at the UV meta, not at the UV data minus
+    * the Y meta. The two meta planes differ in size (1920x1080: 12 KiB vs
+    * 8 KiB), so the old offset sent the chroma reads 4 KiB off and the
+    * picture came out in green and magenta blocks (camera video preview).
+    */
+   if (out->modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED && out->num_planes == 2 &&
+       (out->drm_fourcc == DRM_FORMAT_NV12 || out->drm_fourcc == DRM_FORMAT_NV21) &&
+       out->layout_height > 0) {
+      const uint32_t w = out->strides[0], h = out->layout_height;
+      const uint32_t y_meta =
+         ALIGN_POT(ALIGN_POT(DIV_ROUND_UP(w, 32), 64) *
+                   ALIGN_POT(DIV_ROUND_UP(h, 8), 16), 4096);
+      const uint32_t uv_meta =
+         ALIGN_POT(ALIGN_POT(DIV_ROUND_UP((w + 1) >> 1, 16), 64) *
+                   ALIGN_POT(DIV_ROUND_UP((h + 1) >> 1, 8), 16), 4096);
+      out->offsets[1] = out->offsets[1] + y_meta - uv_meta;
+   }
+
    out->fds[1] = out->fds[0] = hnd->handle->data[0];
    if (out->num_planes == 3)
       out->fds[2] = hnd->handle->data[0];
