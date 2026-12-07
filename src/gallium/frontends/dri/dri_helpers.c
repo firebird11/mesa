@@ -456,6 +456,9 @@ static const struct dri2_format_mapping dri2_format_table[] = {
         PIPE_FORMAT_R4G4B4A4_UNORM, 1, },
       { DRM_FORMAT_RGB565,        __DRI_IMAGE_FORMAT_RGB565,
         PIPE_FORMAT_B5G6R5_UNORM, 1, },
+      /* QCOM gralloc BGR_565 (R in the low bits), EGLImage import only */
+      { DRM_FORMAT_BGR565,        __DRI_IMAGE_FORMAT_NONE,
+        PIPE_FORMAT_R5G6B5_UNORM, 1, },
       { DRM_FORMAT_R8,            __DRI_IMAGE_FORMAT_R8,
         PIPE_FORMAT_R8_UNORM, 1, },
       { DRM_FORMAT_R16,           __DRI_IMAGE_FORMAT_R16,
