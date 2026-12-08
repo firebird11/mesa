@@ -977,6 +977,15 @@ droid_add_configs_for_visuals(_EGLDisplay *disp)
             continue;
 
          const EGLint surface_type = EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
+         /* Only 8-bit RGB configs are recordable: video encoders take
+          * RGBA/RGBX 8888 input surfaces, not 10-bit or FP16. EGL ranks
+          * deeper configs first, so a client asking for EGL_RECORDABLE_ANDROID
+          * with 8-bit minimums would otherwise get RGBA_1010102 and the
+          * encoder rejects every frame.
+          */
+         const bool recordable =
+            visuals[i].hal_format == HAL_PIXEL_FORMAT_RGBA_8888 ||
+            visuals[i].hal_format == HAL_PIXEL_FORMAT_RGBX_8888;
          const EGLint config_attrs[] = {
             EGL_NATIVE_VISUAL_ID,
             visuals[i].hal_format,
@@ -985,7 +994,7 @@ droid_add_configs_for_visuals(_EGLDisplay *disp)
             EGL_FRAMEBUFFER_TARGET_ANDROID,
             EGL_TRUE,
             EGL_RECORDABLE_ANDROID,
-            EGL_TRUE,
+            recordable ? EGL_TRUE : EGL_FALSE,
             EGL_NONE,
          };
 
