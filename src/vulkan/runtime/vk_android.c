@@ -227,48 +227,12 @@ vk_gralloc_to_drm_explicit_layout(
       out_layouts[2] = tmp;
    }
 
-   if (u_gralloc_get_type(u_gralloc) == U_GRALLOC_TYPE_QCOM &&
-       out->drmFormatModifier == DRM_FORMAT_MOD_QCOM_COMPRESSED &&
-       out->drmFormatModifierPlaneCount == 2 &&
-       width > 0 && height > 0) {
-      /* QCOM GET_YUV_PLANE_INFO returns data-plane pointers (past UBWC meta),
-       * so out_layouts[1].offset currently equals Y_size + UV_meta_size.
-       * Shift to UV_meta start (Y_meta_size + Y_size) for Turnip's layout.
-       */
-      /* The metadata sizes follow the size gralloc laid the buffer out
-       * for, which differs from the image size in adaptive playback.
-       */
-      if (info.layout_width && info.layout_height) {
-         width = info.layout_width;
-         height = info.layout_height;
-      }
+   (void)width;
+   (void)height;
 
-      uint32_t y_block_w = 32, y_block_h = 8;
-      uint32_t uv_block_w = 16, uv_block_h = 8;
-      if (info.drm_fourcc == DRM_FORMAT_NV15) {
-         y_block_w = 48;
-         y_block_h = 4;
-         uv_block_w = 24;
-         uv_block_h = 4;
-      } else if (info.drm_fourcc == DRM_FORMAT_P010) {
-         y_block_w = 32;
-         y_block_h = 4;
-         uv_block_w = 16;
-         uv_block_h = 4;
-      }
-
-      uint32_t y_meta_w = ALIGN_POT(DIV_ROUND_UP(width, y_block_w), 64);
-      uint32_t y_meta_h = ALIGN_POT(DIV_ROUND_UP(height, y_block_h), 16);
-      uint32_t y_meta_size = ALIGN_POT(y_meta_w * y_meta_h, 4096);
-
-      uint32_t uv_w = DIV_ROUND_UP(width, 2);
-      uint32_t uv_h = DIV_ROUND_UP(height, 2);
-      uint32_t uv_meta_w = ALIGN_POT(DIV_ROUND_UP(uv_w, uv_block_w), 64);
-      uint32_t uv_meta_h = ALIGN_POT(DIV_ROUND_UP(uv_h, uv_block_h), 16);
-      uint32_t uv_meta_size = ALIGN_POT(uv_meta_w * uv_meta_h, 4096);
-
-      out_layouts[1].offset = out_layouts[1].offset + y_meta_size - uv_meta_size;
-   }
+   /* QCOM UBWC two-plane buffers: u_gralloc_qcom already points plane 1 at
+    * the UV metadata, so the offsets are used as they are.
+    */
 
    return VK_SUCCESS;
 }

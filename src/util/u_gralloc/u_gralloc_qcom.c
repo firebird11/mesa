@@ -91,26 +91,49 @@ fallback_gralloc_get_yuv_info(struct u_gralloc *gralloc,
    if (out->num_planes == 3)
       out->offsets[2] -= base_y;
 
-   /* A UBWC NV12/NV21 buffer is laid out as Y meta, Y data, UV meta, UV
-    * data (gralloc's GetYuvUbwcSPPlaneInfo), and ycbcr.cb points at the UV
-    * data. The driver lays out each UBWC plane as its metadata followed by
-    * its data from the plane offset, so plane 0 starts at offset 0 (the Y
-    * meta) and plane 1 must start at the UV meta, not at the UV data minus
+   /* A UBWC two-plane YUV buffer is laid out as Y meta, Y data, UV meta,
+    * UV data (gralloc's GetYuvUbwcSPPlaneInfo), and ycbcr.cb points at the
+    * UV data. The driver lays out each UBWC plane as its metadata followed
+    * by its data from the plane offset, so plane 0 starts at offset 0 (the
+    * Y meta) and plane 1 must start at the UV meta, not at the UV data minus
     * the Y meta. The two meta planes differ in size (1920x1080: 12 KiB vs
     * 8 KiB), so the old offset sent the chroma reads 4 KiB off and the
-    * picture came out in green and magenta blocks (camera video preview).
+    * picture came out in green and magenta blocks. This is the one place the
+    * offset is fixed up, for EGL and Vulkan alike. The metadata sizes follow
+    * the size gralloc laid the buffer out for, which differs from the image
+    * size in adaptive playback.
     */
    if (out->modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED && out->num_planes == 2 &&
-       (out->drm_fourcc == DRM_FORMAT_NV12 || out->drm_fourcc == DRM_FORMAT_NV21) &&
        out->layout_height > 0) {
-      const uint32_t w = out->strides[0], h = out->layout_height;
-      const uint32_t y_meta =
-         ALIGN_POT(ALIGN_POT(DIV_ROUND_UP(w, 32), 64) *
-                   ALIGN_POT(DIV_ROUND_UP(h, 8), 16), 4096);
-      const uint32_t uv_meta =
-         ALIGN_POT(ALIGN_POT(DIV_ROUND_UP((w + 1) >> 1, 16), 64) *
-                   ALIGN_POT(DIV_ROUND_UP((h + 1) >> 1, 8), 16), 4096);
-      out->offsets[1] = out->offsets[1] + y_meta - uv_meta;
+      uint32_t y_block_w = 0, y_block_h = 0, uv_block_w = 0, uv_block_h = 0;
+
+      switch (out->drm_fourcc) {
+      case DRM_FORMAT_NV12:
+      case DRM_FORMAT_NV21:
+         y_block_w = 32, y_block_h = 8, uv_block_w = 16, uv_block_h = 8;
+         break;
+      case DRM_FORMAT_NV15:
+         y_block_w = 48, y_block_h = 4, uv_block_w = 24, uv_block_h = 4;
+         break;
+      case DRM_FORMAT_P010:
+         y_block_w = 32, y_block_h = 4, uv_block_w = 16, uv_block_h = 4;
+         break;
+      default:
+         break;
+      }
+
+      if (y_block_w) {
+         const uint32_t w = out->layout_width ? out->layout_width : out->strides[0];
+         const uint32_t h = out->layout_height;
+         const uint32_t uv_w = DIV_ROUND_UP(w, 2), uv_h = DIV_ROUND_UP(h, 2);
+         const uint32_t y_meta =
+            ALIGN_POT(ALIGN_POT(DIV_ROUND_UP(w, y_block_w), 64) *
+                      ALIGN_POT(DIV_ROUND_UP(h, y_block_h), 16), 4096);
+         const uint32_t uv_meta =
+            ALIGN_POT(ALIGN_POT(DIV_ROUND_UP(uv_w, uv_block_w), 64) *
+                      ALIGN_POT(DIV_ROUND_UP(uv_h, uv_block_h), 16), 4096);
+         out->offsets[1] = out->offsets[1] + y_meta - uv_meta;
+      }
    }
 
    out->fds[1] = out->fds[0] = hnd->handle->data[0];
