@@ -530,7 +530,9 @@ add_gpus([
     ))
 
 add_gpus([
-        GPUId(640),
+        # The name the Adreno blob reports (GL_RENDERER, Vulkan deviceName);
+        # apps and games key device checks on it.
+        GPUId(640, name="Adreno (TM) 640"),
     ], A6xxGPUInfo(
         CHIP.A6XX,
         [a6xx_base, a6xx_gen2],

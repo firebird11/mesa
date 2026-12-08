@@ -100,7 +100,9 @@ fd_screen_get_name(struct pipe_screen *pscreen)
 static const char *
 fd_screen_get_vendor(struct pipe_screen *pscreen)
 {
-   return "freedreno";
+   /* GL_VENDOR as the Adreno blob reports it: apps and games treat an
+    * unknown vendor on a phone as an emulator. */
+   return "Qualcomm";
 }
 
 static const char *
