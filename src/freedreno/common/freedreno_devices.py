@@ -530,7 +530,10 @@ add_gpus([
     ))
 
 add_gpus([
-        GPUId(640),
+        # The name the Adreno blob reports, used for GL_RENDERER and the
+        # Vulkan deviceName: games treat a non-Adreno GPU on a phone as an
+        # emulator.
+        GPUId(640, name="Adreno (TM) 640"),
     ], A6xxGPUInfo(
         CHIP.A6XX,
         [a6xx_base, a6xx_gen2],

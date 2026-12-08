@@ -43,6 +43,11 @@ LLVM_VERSION_MAJOR = $(shell \
         fi; \
     fi)
 
+# ro.hardware.egl / ro.hardware.vulkan name the libraries; a board can
+# install Mesa under another name (e.g. adreno) with BOARD_MESA3D_EGL_LIB_SUFFIX
+# and BOARD_MESA3D_VK_LIB_SUFFIX_<driver>. The meson output names stay.
+MESA_EGL_LIB_SUFFIX := $(or $(BOARD_MESA3D_EGL_LIB_SUFFIX),mesa)
+
 MESA_VK_LIB_SUFFIX_amd := radeon
 MESA_VK_LIB_SUFFIX_intel := intel
 MESA_VK_LIB_SUFFIX_intel_hasvk := intel_hasvk
@@ -192,16 +197,16 @@ ifneq ($(strip $(BOARD_MESA3D_GALLIUM_DRIVERS)),)
 $(eval $(call mesa3d-lib,libgallium_dri,,MESA3D_GALLIUM_BIN))
 
 # Module 'libEGL_mesa', produces '/vendor/lib{64}/egl/libEGL_mesa.so'
-$(eval $(call mesa3d-lib,libEGL_mesa,egl,MESA3D_LIBEGL_BIN))
+$(eval $(call mesa3d-lib,libEGL_$(MESA_EGL_LIB_SUFFIX),egl,MESA3D_LIBEGL_BIN))
 # Module 'libGLESv1_CM_mesa', produces '/vendor/lib{64}/egl/libGLESv1_CM_mesa.so'
-$(eval $(call mesa3d-lib,libGLESv1_CM_mesa,egl,MESA3D_LIBGLESV1_BIN))
+$(eval $(call mesa3d-lib,libGLESv1_CM_$(MESA_EGL_LIB_SUFFIX),egl,MESA3D_LIBGLESV1_BIN))
 # Module 'libGLESv2_mesa', produces '/vendor/lib{64}/egl/libGLESv2_mesa.so'
-$(eval $(call mesa3d-lib,libGLESv2_mesa,egl,MESA3D_LIBGLESV2_BIN))
+$(eval $(call mesa3d-lib,libGLESv2_$(MESA_EGL_LIB_SUFFIX),egl,MESA3D_LIBGLESV2_BIN))
 endif
 
 # Modules 'vulkan.{driver_name}', produces '/vendor/lib{64}/hw/vulkan.{driver_name}.so' HAL
 $(foreach driver,$(BOARD_MESA3D_VULKAN_DRIVERS), \
-    $(eval $(call mesa3d-lib,vulkan.$(MESA_VK_LIB_SUFFIX_$(driver)),hw,MESA3D_VULKAN_$(driver)_BIN)))
+    $(eval $(call mesa3d-lib,vulkan.$(or $(BOARD_MESA3D_VK_LIB_SUFFIX_$(driver)),$(MESA_VK_LIB_SUFFIX_$(driver))),hw,MESA3D_VULKAN_$(driver)_BIN)))
 
 ifneq ($(filter true, $(BOARD_MESA3D_BUILD_LIBGBM)),)
 # Modules 'libgbm', produces '/vendor/lib{64}/libgbm.so'

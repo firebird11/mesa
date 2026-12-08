@@ -1083,11 +1083,24 @@ tu_get_physical_device_properties_1_2(struct tu_physical_device *pdevice,
 {
    p->driverID = VK_DRIVER_ID_MESA_TURNIP;
    memset(p->driverName, 0, sizeof(p->driverName));
+#if DETECT_OS_ANDROID
+   /* In the Adreno Vulkan driver's format, to go with the
+    * "Adreno (TM) 640" deviceName. driverID stays
+    * MESA_TURNIP: Skia and ANGLE turn on blob-only workarounds for
+    * VK_DRIVER_ID_QUALCOMM_PROPRIETARY. */
+   snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE,
+            "Qualcomm Technologies Inc. Adreno Vulkan Driver");
+   memset(p->driverInfo, 0, sizeof(p->driverInfo));
+   snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
+            "Date: 01/31/23\n"
+            "Compiler Version: E031.38.01.08");
+#else
    snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE,
             "turnip Mesa driver");
    memset(p->driverInfo, 0, sizeof(p->driverInfo));
    snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
             "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
+#endif
    p->conformanceVersion = (VkConformanceVersion) {
       .major = 1,
       .minor = 4,

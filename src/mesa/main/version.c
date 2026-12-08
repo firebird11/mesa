@@ -27,6 +27,7 @@
 #include "context.h"
 #include "draw_validate.h"
 
+#include "util/detect_os.h"
 #include "util/os_misc.h"
 #include "util/simple_mtx.h"
 
@@ -133,7 +134,13 @@ create_version_string(struct gl_context *ctx, const char *prefix)
    ctx->VersionString = malloc(max);
    if (ctx->VersionString) {
       snprintf(ctx->VersionString, max,
+#if DETECT_OS_ANDROID
+		     /* In the Adreno driver's format: games check it with the
+		      * renderer. */
+		     "%s%u.%u%s V@0530.49 (Date:01/31/23)",
+#else
 		     "%s%u.%u%s Mesa " PACKAGE_VERSION MESA_GIT_SHA1,
+#endif
 		     prefix,
 		     ctx->Version / 10, ctx->Version % 10,
 		     _mesa_is_desktop_gl_core(ctx) ? " (Core Profile)" :
