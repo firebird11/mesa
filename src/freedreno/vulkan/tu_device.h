@@ -11,6 +11,8 @@
 #define TU_DEVICE_H
 
 #include "tu_common.h"
+
+#include "util/simple_mtx.h"
 #include "perfcntrs/freedreno_perfcntr.h"
 
 #include "util/rwlock.h"
@@ -438,6 +440,14 @@ struct tu_device
     * So we have to free our VMA only after the kernel does it.
     */
    struct u_vector zombie_vmas;
+
+   /* kgsl: buffers freed while the GPU may still use them. KGSL does not
+    * keep a freed buffer alive for in-flight work the way the msm kernel
+    * driver does, so the free waits until every queue has retired what it
+    * had submitted when the buffer was freed.
+    */
+   simple_mtx_t kgsl_zombie_mutex;
+   struct util_dynarray kgsl_zombies;
 
    struct tu_cs sub_cs;
 

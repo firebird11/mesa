@@ -3670,6 +3670,7 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
          tu_queue_finish(&device->queues[i][q]);
       if (device->queue_count[i])
          vk_free(&device->vk.alloc, device->queues[i]);
+      device->queue_count[i] = 0;
    }
 
    tu_drm_device_finish(device);

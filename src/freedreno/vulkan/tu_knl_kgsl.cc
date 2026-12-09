@@ -585,6 +585,111 @@ kgsl_bo_allow_dump(struct tu_device *dev, struct tu_bo *bo)
 {
 }
 
+
+#define KGSL_ZOMBIE_MAX_CTX 8
+
+struct kgsl_zombie {
+   uint32_t id;
+   uint32_t nctx;
+   uint32_t ctx[KGSL_ZOMBIE_MAX_CTX];
+   uint32_t ts[KGSL_ZOMBIE_MAX_CTX];
+};
+
+static inline bool timestamp_cmp(uint32_t a, uint32_t b);
+
+static bool
+kgsl_ctx_retired(struct tu_device *dev, uint32_t ctx, uint32_t ts)
+{
+   struct kgsl_cmdstream_readtimestamp_ctxtid read = {
+      .context_id = ctx,
+      .type = KGSL_TIMESTAMP_RETIRED,
+   };
+
+   /* a context that is gone has nothing left in flight */
+   if (safe_ioctl(dev->physical_device->local_fd,
+                  IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID, &read))
+      return true;
+   return timestamp_cmp(read.timestamp, ts);
+}
+
+static void
+kgsl_free_id(struct tu_device *dev, uint32_t id)
+{
+   struct kgsl_gpumem_free_id req = { .id = id };
+   safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
+}
+
+/* Free the zombies whose work has retired; all of them if force. */
+static void
+kgsl_reap_zombies_locked(struct tu_device *dev, bool force)
+{
+   struct kgsl_zombie *z = (struct kgsl_zombie *) dev->kgsl_zombies.data;
+   unsigned n = util_dynarray_num_elements(&dev->kgsl_zombies, struct kgsl_zombie);
+   unsigned keep = 0;
+
+   for (unsigned i = 0; i < n; i++) {
+      bool busy = false;
+      for (unsigned c = 0; !force && !busy && c < z[i].nctx; c++)
+         busy = !kgsl_ctx_retired(dev, z[i].ctx[c], z[i].ts[c]);
+      if (busy)
+         z[keep++] = z[i];
+      else
+         kgsl_free_id(dev, z[i].id);
+   }
+   dev->kgsl_zombies.size = keep * sizeof(struct kgsl_zombie);
+}
+
+static void
+kgsl_reap_zombies(struct tu_device *dev)
+{
+   if (!dev->kgsl_zombies.size)
+      return;
+   simple_mtx_lock(&dev->kgsl_zombie_mutex);
+   kgsl_reap_zombies_locked(dev, false);
+   simple_mtx_unlock(&dev->kgsl_zombie_mutex);
+}
+
+/* Free the KGSL id now if no queue has work in flight, else once it retires. */
+static void
+kgsl_free_id_deferred(struct tu_device *dev, uint32_t id)
+{
+   struct kgsl_zombie z = { .id = id };
+
+   for (unsigned f = 0; f < TU_MAX_QUEUE_FAMILIES; f++) {
+      for (int q = 0; q < dev->queue_count[f]; q++) {
+         struct tu_queue *queue = &dev->queues[f][q];
+         int fence = p_atomic_read(&queue->fence);
+         if (fence < 0)
+            continue;
+         if (z.nctx == KGSL_ZOMBIE_MAX_CTX) {
+            /* more queues than tracked: wait for this one now */
+            struct kgsl_device_waittimestamp_ctxtid wait = {
+               .context_id = queue->fence_ctx_id,
+               .timestamp = (uint32_t) fence,
+               .timeout = 1000,
+            };
+            safe_ioctl(dev->physical_device->local_fd,
+                       IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID, &wait);
+            continue;
+         }
+         if (kgsl_ctx_retired(dev, queue->fence_ctx_id, (uint32_t) fence))
+            continue;
+         z.ctx[z.nctx] = queue->fence_ctx_id;
+         z.ts[z.nctx] = (uint32_t) fence;
+         z.nctx++;
+      }
+   }
+
+   if (!z.nctx) {
+      kgsl_free_id(dev, id);
+      return;
+   }
+
+   simple_mtx_lock(&dev->kgsl_zombie_mutex);
+   util_dynarray_append(&dev->kgsl_zombies, z);
+   simple_mtx_unlock(&dev->kgsl_zombie_mutex);
+}
+
 static void
 kgsl_bo_finish(struct tu_device *dev, struct tu_bo *bo)
 {
@@ -606,14 +711,13 @@ kgsl_bo_finish(struct tu_device *dev, struct tu_bo *bo)
 
    TU_RMV(bo_destroy, dev, bo);
 
-   struct kgsl_gpumem_free_id req = {
-      .id = bo->gem_handle
-   };
+   uint32_t id = bo->gem_handle;
 
    /* Tell sparse array that entry is free */
    memset(bo, 0, sizeof(*bo));
 
-   safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
+   kgsl_free_id_deferred(dev, id);
+   kgsl_reap_zombies(dev);
 }
 
 static void
@@ -2019,13 +2123,20 @@ static VkResult
 kgsl_device_init(struct tu_device *dev)
 {
    dev->fd = dev->physical_device->local_fd;
+   simple_mtx_init(&dev->kgsl_zombie_mutex, mtx_plain);
+   util_dynarray_init(&dev->kgsl_zombies, NULL);
    return VK_SUCCESS;
 }
 
 static void
 kgsl_device_finish(struct tu_device *dev)
 {
-   /* No-op */
+   /* the queues are idle by now */
+   simple_mtx_lock(&dev->kgsl_zombie_mutex);
+   kgsl_reap_zombies_locked(dev, true);
+   simple_mtx_unlock(&dev->kgsl_zombie_mutex);
+   util_dynarray_fini(&dev->kgsl_zombies);
+   simple_mtx_destroy(&dev->kgsl_zombie_mutex);
 }
 
 static int
