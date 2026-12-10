@@ -559,6 +559,9 @@ struct fd_context {
    /* called to update draw_vbo func after bound shader stages change, etc: */
    void (*update_draw)(struct fd_context *ctx);
 
+   /* refresh the aligned copy of an imported resource with repack_bo: */
+   void (*repack_resource)(struct fd_context *ctx, struct fd_resource *rsc) dt;
+
    /* compute: */
    void (*launch_grid)(struct fd_context *ctx,
                        const struct pipe_grid_info *info) dt;
