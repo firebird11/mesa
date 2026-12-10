@@ -1694,112 +1694,6 @@ fd6_blit(struct fd_context *ctx, const struct pipe_blit_info *info) assert_dt
    return handle_rgba_blit<CHIP>(ctx, info);
 }
 
-/* Copy an imported linear image from its shared buffer, whose pitch isn't
- * 64-byte aligned, into the resource's aligned copy. The 2D engine needs an
- * aligned source pitch too: rows whose start addresses have the same 64-byte
- * misalignment repeat every k = 64 / gcd(pitch, 64) rows, so copy each such
- * row set with one blit of pitch k * pitch, with the first row's
- * misalignment as an x offset into the source (as Turnip does).
- */
-template <chip CHIP>
-static void
-fd6_repack_resource(struct fd_context *ctx, struct fd_resource *rsc) assert_dt
-{
-   const struct fdl_layout *layout = &rsc->layout;
-   const uint32_t cpp = layout->cpp;
-   const uint32_t width = layout->width0;
-   const uint32_t height = layout->height0;
-   const uint32_t src_pitch = rsc->repack_pitch;
-   const uint32_t dst_pitch = fdl_pitch(layout, 0);
-   const uint32_t k = 64 / MIN2(1u << (ffs(src_pitch) - 1), 64u);
-   enum pipe_format pfmt;
-   enum a6xx_format fmt;
-
-   switch (cpp) {
-   case 1: pfmt = PIPE_FORMAT_R8_UNORM; fmt = FMT6_8_UNORM; break;
-   case 2: pfmt = PIPE_FORMAT_R8G8_UNORM; fmt = FMT6_8_8_UNORM; break;
-   case 4: pfmt = PIPE_FORMAT_R8G8B8A8_UNORM; fmt = FMT6_8_8_8_8_UNORM; break;
-   default: return;
-   }
-
-   struct fd_batch *batch = fd_bc_alloc_batch(ctx, true);
-
-   fd_screen_lock(ctx->screen);
-   fd_batch_resource_write(batch, rsc);
-   fd_screen_unlock(ctx->screen);
-
-   fd_batch_needs_flush(batch);
-   fd_batch_update_queries(batch);
-
-   fd_cs cs(batch->draw);
-
-   emit_setup<CHIP>(ctx, cs);
-
-   /* The producer rewrites the shared buffer outside of the GPU caches. */
-   fd6_emit_flushes<CHIP>(ctx, cs, FD6_INVALIDATE_CACHE | FD6_WAIT_FOR_IDLE);
-
-   with_ncrb (cs, 5)
-      emit_blit_setup<CHIP>(ncrb, pfmt);
-
-   for (uint32_t r = 0; r < MIN2(k, height); r++) {
-      const uint32_t rows = (height - r + k - 1) / k;
-      const uint64_t src_off = rsc->repack_offset + (uint64_t)r * src_pitch;
-      const uint32_t x = (src_off & 63) / cpp;
-
-      with_ncrb (cs, 15) {
-         ncrb.add(TPL1_A2D_SRC_TEXTURE_INFO(CHIP,
-            .color_format = fmt,
-            .tile_mode = TILE6_LINEAR,
-            .color_swap = WZYX,
-            .unk20 = true,
-            .unk22 = true,
-         ));
-         ncrb.add(TPL1_A2D_SRC_TEXTURE_SIZE(CHIP,
-            .width = x + width,
-            .height = rows,
-         ));
-         ncrb.add(TPL1_A2D_SRC_TEXTURE_BASE(CHIP,
-            .bo = rsc->repack_bo,
-            .bo_offset = (uint32_t)(src_off & ~63ull),
-         ));
-         ncrb.add(TPL1_A2D_SRC_TEXTURE_PITCH(CHIP, .pitch = k * src_pitch));
-
-         ncrb.add(A6XX_RB_A2D_DEST_BUFFER_INFO(
-            .color_format = fmt,
-            .tile_mode = TILE6_LINEAR,
-            .color_swap = WZYX,
-         ));
-         ncrb.add(A6XX_RB_A2D_DEST_BUFFER_BASE(
-            .bo = rsc->bo,
-            .bo_offset = (uint32_t)(fdl_surface_offset(layout, 0, 0) +
-                                    (uint64_t)r * dst_pitch),
-         ));
-         ncrb.add(A6XX_RB_A2D_DEST_BUFFER_PITCH(k * dst_pitch));
-
-         ncrb.add(GRAS_A2D_SRC_XMIN(CHIP, x));
-         ncrb.add(GRAS_A2D_SRC_XMAX(CHIP, x + width - 1));
-         ncrb.add(GRAS_A2D_SRC_YMIN(CHIP, 0));
-         ncrb.add(GRAS_A2D_SRC_YMAX(CHIP, rows - 1));
-
-         ncrb.add(GRAS_A2D_DEST_TL(CHIP, .x = 0, .y = 0));
-         ncrb.add(GRAS_A2D_DEST_BR(CHIP, .x = width - 1, .y = rows - 1));
-      }
-
-      emit_blit_fini<CHIP>(ctx, cs);
-   }
-
-   fd6_emit_flushes<CHIP>(ctx, cs,
-                          FD6_FLUSH_CCU_COLOR |
-                          FD6_FLUSH_CCU_DEPTH |
-                          FD6_FLUSH_CACHE |
-                          FD6_WAIT_FOR_IDLE);
-
-   fd_batch_flush(batch);
-   fd_batch_reference(&batch, NULL);
-
-   fd_context_dirty(ctx, FD_DIRTY_QUERY);
-}
-
 template <chip CHIP>
 void
 fd6_blitter_init(struct pipe_context *pctx)
@@ -1809,9 +1703,6 @@ fd6_blitter_init(struct pipe_context *pctx)
 
    ctx->clear_ubwc = fd6_clear_ubwc<CHIP>;
    ctx->validate_format = fd6_validate_format;
-
-   if (CHIP == A6XX)
-      ctx->repack_resource = fd6_repack_resource<CHIP>;
 
    if (FD_DBG(NOBLIT))
       return;

@@ -1070,8 +1070,6 @@ fd_resource_destroy(struct pipe_screen *pscreen, struct pipe_resource *prsc)
       fd_bc_invalidate_resource(rsc, true);
    if (rsc->bo)
       fd_bo_del(rsc->bo);
-   if (rsc->repack_bo)
-      fd_bo_del(rsc->repack_bo);
    if (rsc->lrz)
       fd_bo_del(rsc->lrz);
    if (rsc->scanout)
@@ -1609,69 +1607,9 @@ fd_resource_from_handle(struct pipe_screen *pscreen,
       goto fail;
    }
 
-   rsc->internal_format = tmpl->format;
-
-   /* The a6xx texture unit needs a 64-byte aligned pitch. Gralloc lays out
-    * the chroma planes of YV12 at half the luma pitch (544 bytes for a
-    * 1080-wide buffer), which samples as zeros and shows software decoded
-    * video in green. Import such linear images into an aligned copy that
-    * the 2D engine refreshes from the shared buffer before each batch
-    * that samples it (see fd6_repack_resource()).
-    */
-   if (screen->gen == 6 && tmpl->target == PIPE_TEXTURE_2D &&
-       tmpl->last_level == 0 && tmpl->array_size == 1 &&
-       tmpl->nr_samples <= 1 && handle->modifier == DRM_FORMAT_MOD_LINEAR &&
-       (handle->stride & 63) && !(tmpl->bind & PIPE_BIND_PROTECTED)) {
-      const uint32_t cpp = util_format_get_blocksize(tmpl->format);
-      const uint32_t pitch = align(handle->stride, 64);
-      uint64_t src_end = (uint64_t)handle->offset +
-                         (uint64_t)handle->stride * (tmpl->height0 - 1) +
-                         (uint64_t)tmpl->width0 * cpp;
-
-      if (cpp == 0 || (handle->stride % cpp) || (handle->offset % cpp) ||
-          src_end > fd_bo_size(bo)) {
-         if (FD_DBG(LAYOUT))
-            mesa_loge("invalid unaligned import for: %" PRSC_FMT,
-                      PRSC_ARGS(tmpl));
-         fd_bo_del(bo);
-         goto fail;
-      }
-
-      struct winsys_handle aligned = *handle;
-      aligned.offset = 0;
-      aligned.stride = pitch;
-
-      struct fd_bo *copy =
-         fd_bo_new(screen->dev, align(pitch * tmpl->height0, 4096),
-                   FD_BO_HINT_IMAGE, "repack:%ux%u", tmpl->width0,
-                   tmpl->height0);
-      if (!copy) {
-         fd_bo_del(bo);
-         goto fail;
-      }
-
-      rsc->repack_bo = bo;
-      rsc->repack_offset = handle->offset;
-      rsc->repack_pitch = handle->stride;
-      rsc->repack_seqno = ~0u;
-      fd_resource_set_bo(rsc, copy);
-
-      if (!screen->layout_resource_for_handle(rsc, &aligned) ||
-          rsc->layout.pitch0 != pitch) {
-         if (FD_DBG(LAYOUT))
-            mesa_loge("repack layout failed for: %" PRSC_FMT, PRSC_ARGS(tmpl));
-         goto fail;
-      }
-
-      rsc->valid = true;
-
-      if (FD_DBG(LAYOUT))
-         fdl_dump_layout(&rsc->layout);
-
-      return prsc;
-   }
-
    fd_resource_set_bo(rsc, bo);
+
+   rsc->internal_format = tmpl->format;
 
    if (tmpl->target == PIPE_BUFFER) {
       fdl_layout_buffer(&rsc->layout, tmpl->width0);

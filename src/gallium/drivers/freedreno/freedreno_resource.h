@@ -106,16 +106,6 @@ fd_resource_tracking_reference(struct fd_resource_tracking **ptr,
 struct fd_resource {
    struct threaded_resource b;
    struct fd_bo *bo; /* use fd_resource_set_bo() to write */
-
-   /* Imported linear image whose pitch the texture unit can't sample (not
-    * 64-byte aligned, e.g. a 1080-wide YV12 chroma plane with a 544-byte
-    * pitch): bo holds an aligned copy that is refreshed from repack_bo
-    * before each batch that samples it.
-    */
-   struct fd_bo *repack_bo;
-   uint32_t repack_offset;
-   uint32_t repack_pitch;
-   uint32_t repack_seqno;
    enum pipe_format internal_format;
    uint32_t hash; /* _mesa_hash_pointer() on this resource's address. */
    struct fdl_layout layout;

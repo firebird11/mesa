@@ -225,39 +225,6 @@ needs_draw_tracking(struct fd_batch *batch, const struct pipe_draw_info *info,
    return false;
 }
 
-/* Refresh the aligned copies of imported textures with a pitch the texture
- * unit can't sample, once per batch: the producer may have rewritten the
- * shared buffer since the last batch. The repack writes the texture in its
- * own batch, which may flush the draw batch, so return the current one.
- */
-static struct fd_batch *
-repack_textures(struct fd_context *ctx, struct fd_batch *batch) assert_dt
-{
-   for (unsigned s = 0; s < MESA_SHADER_COMPUTE; s++) {
-      struct fd_texture_stateobj *tex = &ctx->tex[s];
-
-      u_foreach_bit (i, tex->valid_textures) {
-         struct pipe_sampler_view *view = tex->textures[i];
-         if (!view || !view->texture)
-            continue;
-
-         struct fd_resource *rsc = fd_resource(view->texture);
-         if (likely(!rsc->repack_bo) || rsc->repack_seqno == batch->seqno)
-            continue;
-
-         ctx->repack_resource(ctx, rsc);
-
-         if (batch->flushed) {
-            fd_batch_reference(&batch, NULL);
-            batch = fd_context_batch_draw(ctx);
-         }
-         rsc->repack_seqno = batch->seqno;
-      }
-   }
-
-   return batch;
-}
-
 static void
 batch_draw_tracking(struct fd_batch *batch, const struct pipe_draw_info *info,
                     const struct pipe_draw_indirect_info *indirect) assert_dt
@@ -405,9 +372,6 @@ fd_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    }
 
    struct fd_batch *batch = fd_context_batch_draw(ctx);
-
-   if (unlikely(ctx->repack_resource))
-      batch = repack_textures(ctx, batch);
 
    /* We won't necessarily get a memory barrier for indirect buffer usage,
     * Eg. if xfb is used to write the indirect buffer.  Detect this and
