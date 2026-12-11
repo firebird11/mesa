@@ -336,6 +336,21 @@ ir3_shader_compute_state_create(struct pipe_context *pctx,
    return hwcso;
 }
 
+/* The NIR handed to the driver has been through linking and many lowering
+ * passes, so its instructions are scattered over gc slabs that are now mostly
+ * dead space.  ir3_shader keeps the NIR for the life of the shader (to compile
+ * further variants), so store a freshly packed clone instead.  An app that
+ * keeps thousands of GL programs alive otherwise holds hundreds of KB of
+ * slab per shader and can run out of address-space mappings.
+ */
+static nir_shader *
+compact_nir(nir_shader *nir)
+{
+   nir_shader *packed = nir_shader_clone(NULL, nir);
+   ralloc_free(nir);
+   return packed;
+}
+
 void *
 ir3_shader_state_create(struct pipe_context *pctx,
                         const struct pipe_shader_state *cso)
@@ -361,6 +376,8 @@ ir3_shader_state_create(struct pipe_context *pctx,
    }
 
    NIR_PASS(_, nir, ir3_nir_lower_io_gallium, ctx->screen->gen >= 6 /* lower_to_bindless */);
+
+   nir = compact_nir(nir);
 
    enum ir3_wavesize_option api_wavesize = IR3_SINGLE_OR_DOUBLE;
    enum ir3_wavesize_option real_wavesize = IR3_SINGLE_OR_DOUBLE;
