@@ -584,8 +584,14 @@ ralloc_vasprintf_rewrite_tail(char **str, size_t *start, const char *fmt,
 
 #define NUM_FREELIST_BUCKETS (MAX_FREELIST_SIZE / FREELIST_ALIGNMENT)
 
-/* The size of a slab. */
+/* The size of a slab.  The first slab of a bucket is MIN_SLAB_SIZE and each
+ * further slab of that bucket doubles, up to SLAB_SIZE.  NIR shaders that are
+ * kept alive (drivers keep one per GL program to compile variants) often have
+ * only a few objects in most buckets, so starting every bucket at SLAB_SIZE
+ * wastes hundreds of KB per shader.
+ */
 #define SLAB_SIZE (32 * 1024)
+#define MIN_SLAB_SIZE (2 * 1024)
 
 #define GC_CONTEXT_CANARY 0xAF6B6C83
 #define GC_CANARY 0xAF6B5B72
@@ -635,6 +641,7 @@ typedef struct gc_slab {
     * allocation.
     */
    char *next_available;
+   char *end;
    gc_block_header *freelist;
 
    /* Number of allocated and free objects, recorded so that we can free the slab if it
@@ -662,6 +669,9 @@ struct gc_ctx {
        * allocating. The member must be aligned identically to gc_slab.free_link.
        */
       alignas(HEADER_ALIGN) struct list_head free_slabs;
+
+      /* Size of the next slab created for this bucket. */
+      uint32_t next_slab_size;
    } slabs[NUM_FREELIST_BUCKETS];
 
    uint8_t current_gen;
@@ -749,9 +759,10 @@ gc_bucket_for_size(uint32_t size)
 static_assert(UINT32_MAX >= SLAB_SIZE, "SLAB_SIZE use uint32_t");
 
 static uint32_t
-gc_bucket_num_objs(uint32_t bucket)
+gc_bucket_num_objs(uint32_t bucket, uint32_t slab_size)
 {
-   return (SLAB_SIZE - sizeof(gc_slab)) / gc_bucket_obj_size(bucket);
+   uint32_t num = (slab_size - sizeof(gc_slab)) / gc_bucket_obj_size(bucket);
+   return MAX2(num, 1);
 }
 
 static gc_block_header *
@@ -765,7 +776,7 @@ alloc_from_slab(gc_slab *slab, uint32_t bucket)
        */
       header = slab->freelist;
       slab->freelist = get_gc_freelist_next(slab->freelist);
-   } else if (slab->next_available + size <= ((char *) slab) + SLAB_SIZE) {
+   } else if (slab->next_available + size <= slab->end) {
       header = (gc_block_header *) slab->next_available;
       header->slab_offset = (char *) header - (char *) slab;
       header->bucket = bucket;
@@ -822,29 +833,31 @@ free_from_slab(gc_block_header *header, bool keep_empty_slabs)
    slab->num_free++;
 }
 
-static uint32_t
-get_slab_size(uint32_t bucket)
-{
-   /* SLAB_SIZE rounded down to a multiple of the object size so that it's not larger than what can
-    * be used.
-    */
-   uint32_t obj_size = gc_bucket_obj_size(bucket);
-   uint32_t num_objs = gc_bucket_num_objs(bucket);
-   return align((uint32_t)sizeof(gc_slab) + num_objs * obj_size, alignof(gc_slab));
-}
-
 static gc_slab *
 create_slab(gc_ctx *ctx, unsigned bucket)
 {
-   gc_slab *slab = ralloc_size(ctx, get_slab_size(bucket));
+   uint32_t target = ctx->slabs[bucket].next_slab_size;
+   if (target < MIN_SLAB_SIZE)
+      target = MIN_SLAB_SIZE;
+   ctx->slabs[bucket].next_slab_size = MIN2(target * 2, SLAB_SIZE);
+
+   /* Rounded down to a multiple of the object size so that it's not larger than what can be
+    * used.
+    */
+   uint32_t obj_size = gc_bucket_obj_size(bucket);
+   uint32_t num_objs = gc_bucket_num_objs(bucket, target);
+   uint32_t slab_size = align((uint32_t)sizeof(gc_slab) + num_objs * obj_size, alignof(gc_slab));
+
+   gc_slab *slab = ralloc_size(ctx, slab_size);
    if (unlikely(!slab))
       return NULL;
 
    slab->ctx = ctx;
    slab->freelist = NULL;
    slab->next_available = (char*)(slab + 1);
+   slab->end = slab->next_available + num_objs * obj_size;
    slab->num_allocated = 0;
-   slab->num_free = gc_bucket_num_objs(bucket);
+   slab->num_free = num_objs;
 
    list_addtail(&slab->link, &ctx->slabs[bucket].slabs);
    list_addtail(&slab->free_link, &ctx->slabs[bucket].free_slabs);
