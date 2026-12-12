@@ -1190,6 +1190,30 @@ remove_dead_varyings_pre_linking(nir_shader *nir)
    nir_remove_dead_variables(nir, mask, &opts);
 }
 
+/* ES 3.00+ vertex shader inputs that are not used and have no location from
+ * the shader or glBindAttribLocation: they cannot alias anything, and only
+ * active attributes count against GL_MAX_VERTEX_ATTRIBS.
+ */
+static bool
+can_remove_unlocated_vs_input(nir_variable *var, void *data)
+{
+   struct gl_shader_program *prog = data;
+   unsigned binding;
+
+   return !var->data.explicit_location &&
+          !string_to_uint_map_get(prog->AttributeBindings, &binding, var->name);
+}
+
+static void
+remove_dead_unlocated_vs_inputs(struct gl_shader_program *prog, nir_shader *nir)
+{
+   const nir_remove_dead_variables_options opts = {
+      .can_remove_var = can_remove_unlocated_vs_input,
+      .can_remove_var_data = prog,
+   };
+   nir_remove_dead_variables(nir, nir_var_shader_in, &opts);
+}
+
 /* - create a gl_PointSize variable
  * - find every gl_Position write
  * - store 1.0 to gl_PointSize after every gl_Position write
@@ -4132,11 +4156,17 @@ gl_nir_link_glsl(struct gl_context *ctx, struct gl_shader_program *prog)
           *    RESOLUTION: The existence of aliasing is determined by
           *    declarations present after preprocessing."
           *
-          * Because of this rule, we don't remove dead attributes before
-          * attribute assignment for vertex shader inputs here.
+          * Because of this rule, we keep dead vertex shader inputs that have
+          * a location (layout qualifier or glBindAttribLocation) for the
+          * attribute assignment here. Dead inputs without one cannot alias
+          * anything and are not active, so they must not count against
+          * GL_MAX_VERTEX_ATTRIBS: Snapchat's lens shaders declare 19 inputs
+          * and use 6, and failed to link with a limit of 16.
           */
          if (!(prog->IsES && prog->GLSL_Version >= 300 && i == MESA_SHADER_VERTEX))
             remove_dead_varyings_pre_linking(prog->_LinkedShaders[i]->Program->nir);
+         else
+            remove_dead_unlocated_vs_inputs(prog, prog->_LinkedShaders[i]->Program->nir);
       }
    }
 
