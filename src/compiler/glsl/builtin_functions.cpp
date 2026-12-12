@@ -231,6 +231,15 @@ texture_external_es3(const _mesa_glsl_parse_state *state)
       state->is_version(0, 300);
 }
 
+/* OES_EGL_image_external_essl3 also has texture() and textureProj() with an
+ * optional bias. Like every bias variant they need implicit derivatives.
+ */
+static bool
+texture_external_es3_derivatives_only(const _mesa_glsl_parse_state *state)
+{
+   return texture_external_es3(state) && derivatives_only(state);
+}
+
 static bool
 texture_external_2d_y2y(const _mesa_glsl_parse_state *state)
 {
@@ -2980,6 +2989,7 @@ builtin_builder::create_builtins()
                 _texture(ir_tex, v130, &glsl_type_builtin_float, &glsl_type_builtin_sampler2DRectShadow, &glsl_type_builtin_vec3),
 
                 _texture(ir_tex, texture_external_es3, &glsl_type_builtin_vec4,  &glsl_type_builtin_samplerExternalOES, &glsl_type_builtin_vec2),
+                _texture(ir_txb, texture_external_es3_derivatives_only, &glsl_type_builtin_vec4,  &glsl_type_builtin_samplerExternalOES, &glsl_type_builtin_vec2),
 
                 _texture(ir_tex, texture_external_2d_y2y, &glsl_type_builtin_vec4,  &glsl_type_builtin_samplerExternal2DY2YEXT, &glsl_type_builtin_vec2),
 
@@ -3228,6 +3238,8 @@ builtin_builder::create_builtins()
                 _texture(ir_tex, v130, &glsl_type_builtin_ivec4, &glsl_type_builtin_isampler2DRect, &glsl_type_builtin_vec3, TEX_PROJECT),
                 _texture(ir_tex, texture_external_es3, &glsl_type_builtin_vec4,  &glsl_type_builtin_samplerExternalOES, &glsl_type_builtin_vec3, TEX_PROJECT),
                 _texture(ir_tex, texture_external_es3, &glsl_type_builtin_vec4,  &glsl_type_builtin_samplerExternalOES, &glsl_type_builtin_vec4, TEX_PROJECT),
+                _texture(ir_txb, texture_external_es3_derivatives_only, &glsl_type_builtin_vec4,  &glsl_type_builtin_samplerExternalOES, &glsl_type_builtin_vec3, TEX_PROJECT),
+                _texture(ir_txb, texture_external_es3_derivatives_only, &glsl_type_builtin_vec4,  &glsl_type_builtin_samplerExternalOES, &glsl_type_builtin_vec4, TEX_PROJECT),
                 _texture(ir_tex, texture_external_2d_y2y, &glsl_type_builtin_vec4, &glsl_type_builtin_samplerExternal2DY2YEXT, &glsl_type_builtin_vec3, TEX_PROJECT),
                 _texture(ir_tex, texture_external_2d_y2y, &glsl_type_builtin_vec4, &glsl_type_builtin_samplerExternal2DY2YEXT, &glsl_type_builtin_vec4, TEX_PROJECT),
 
