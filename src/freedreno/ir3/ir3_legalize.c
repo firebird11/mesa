@@ -338,6 +338,30 @@ ir3_init_legalize_state(struct ir3_legalize_state *state,
    regmask_init(&state->needs_sy, compiler->mergedregs);
 }
 
+/* A block whose predecessor ends in pred[tf] and which is that predecessor's
+ * second successor runs, after prede_sched, straight after the first successor
+ * in the same wave (with the inverted predicate). (ss)/(sy) are tracked per
+ * wave, so results still in flight from the first successor must be waited for
+ * here too. Return that first successor, or NULL.
+ */
+static struct ir3_block *
+predicated_sibling(struct ir3_block *block)
+{
+   if (block->predecessors_count != 1)
+      return NULL;
+
+   struct ir3_block *pred = block->predecessors[0];
+   if (pred->successors[1] != block)
+      return NULL;
+
+   struct ir3_instruction *terminator = ir3_block_get_terminator(pred);
+   if (!terminator ||
+       (terminator->opc != OPC_PREDT && terminator->opc != OPC_PREDF))
+      return NULL;
+
+   return pred->successors[0];
+}
+
 static struct ir3_legalize_state *
 get_block_legalize_state(struct ir3_block *block)
 {
@@ -411,6 +435,25 @@ ir3_merge_pred_legalize_states(struct ir3_legalize_state *state,
                  MAX2(pstate->non_alu_nop.half_ready[i], pstate->cycle) -
                     pstate->cycle);
       }
+   }
+
+   struct ir3_block *sibling = predicated_sibling(block);
+   struct ir3_legalize_state *sstate = sibling ? get_state(sibling) : NULL;
+   if (sstate) {
+      regmask_or(&state->needs_ss, &state->needs_ss, &sstate->needs_ss);
+      regmask_or(&state->needs_ss_war, &state->needs_ss_war,
+                 &sstate->needs_ss_war);
+      regmask_or(&state->needs_sy_war, &state->needs_sy_war,
+                 &sstate->needs_sy_war);
+      regmask_or(&state->needs_ss_or_sy_war, &state->needs_ss_or_sy_war,
+                 &sstate->needs_ss_or_sy_war);
+      regmask_or(&state->needs_sy, &state->needs_sy, &sstate->needs_sy);
+      BITSET_OR(state->needs_ss_for_const, state->needs_ss_for_const,
+                sstate->needs_ss_for_const);
+      BITSET_OR(state->needs_sy_for_const, state->needs_sy_for_const,
+                sstate->needs_sy_for_const);
+      state->force_ss |= sstate->force_ss;
+      state->force_sy |= sstate->force_sy;
    }
 
    /* We need to take phsyical-only edges into account when tracking shared
