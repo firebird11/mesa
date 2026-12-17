@@ -85,10 +85,13 @@ compute_ztest_mode(struct fd6_emit *emit, bool lrz_valid) assert_dt
    struct fd_context *ctx = emit->ctx;
    struct fd6_zsa_stateobj *zsa = fd6_zsa_stateobj(ctx->zsa);
    const struct ir3_shader_variant *fs = emit->fs;
+   /* Drops samples after the FS, like a discard: */
+   bool alpha_to_coverage = ctx->blend->alpha_to_coverage &&
+                            ctx->batch->framebuffer.samples > 1;
 
    if (!zsa->base.depth_enabled) {
       return A6XX_LATE_Z;
-   } else if ((fs->has_kill || zsa->alpha_test) &&
+   } else if ((fs->has_kill || zsa->alpha_test || alpha_to_coverage) &&
               (zsa->writes_zs || ctx->occlusion_queries_active)) {
       /* If occlusion queries are active, we don't want to use EARLY_Z
        * since that will count samples that are discarded by fs
