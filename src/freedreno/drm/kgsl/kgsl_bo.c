@@ -79,6 +79,26 @@ kgsl_bo_cpu_prep(struct fd_bo *bo, struct fd_pipe *pipe, uint32_t op)
     return 0;
 }
 
+static void
+kgsl_bo_cpu_sync(struct fd_bo *bo, uint32_t offset, uint32_t size, bool to_gpu)
+{
+    struct kgsl_gpuobj_sync_obj obj = {
+        .offset = offset,
+        .length = size,
+        .id = bo->handle,
+        .op = KGSL_GPUMEM_CACHE_RANGE |
+              (to_gpu ? KGSL_GPUMEM_CACHE_TO_GPU : KGSL_GPUMEM_CACHE_FROM_GPU),
+    };
+    struct kgsl_gpuobj_sync req = {
+        .objs = (uintptr_t)&obj,
+        .obj_len = sizeof(obj),
+        .count = 1,
+    };
+
+    if (kgsl_pipe_safe_ioctl(bo->dev->fd, IOCTL_KGSL_GPUOBJ_SYNC, &req))
+        ERROR_MSG("GPUOBJ_SYNC failed (%s)", strerror(errno));
+}
+
 /* Give back a KGSL id that never made it into an fd_bo. */
 static void
 kgsl_free_id(struct fd_device *dev, uint32_t id)
@@ -179,6 +199,7 @@ static const struct fd_bo_funcs bo_funcs = {
     .map = kgsl_bo_map,
     .madvise = kgsl_bo_madvise,
     .cpu_prep = kgsl_bo_cpu_prep,
+    .cpu_sync = kgsl_bo_cpu_sync,
     .destroy = kgsl_bo_destroy,
     .dmabuf = kgsl_bo_dmabuf,
 };
@@ -361,6 +382,8 @@ kgsl_bo_new(struct fd_device *dev, uint32_t size, uint32_t flags)
         req.flags |= KGSL_MEMFLAGS_GPUREADONLY;
     if (flags & FD_BO_SECURE)
         req.flags |= KGSL_MEMFLAGS_SECURE;
+    if (flags & FD_BO_CACHED)
+        req.flags |= KGSL_CACHEMODE_WRITEBACK << KGSL_CACHEMODE_SHIFT;
 
     ret = kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_GPUMEM_ALLOC_ID, &req);
 

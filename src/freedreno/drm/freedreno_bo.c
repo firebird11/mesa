@@ -136,6 +136,8 @@ bo_new(struct fd_device *dev, uint32_t size, uint32_t flags,
    /* demote cached-coherent to WC if not supported: */
    if ((flags & FD_BO_CACHED_COHERENT) && !dev->has_cached_coherent)
       flags &= ~FD_BO_CACHED_COHERENT;
+   if ((flags & FD_BO_CACHED) && !dev->has_cached)
+      flags &= ~FD_BO_CACHED;
 
    bo = fd_bo_cache_alloc(cache, &size, flags);
    if (bo)
@@ -623,7 +625,19 @@ fd_bo_size(struct fd_bo *bo)
 bool
 fd_bo_is_cached(struct fd_bo *bo)
 {
-   return !!(bo->alloc_flags & FD_BO_CACHED_COHERENT);
+   return !!(bo->alloc_flags & (FD_BO_CACHED_COHERENT | FD_BO_CACHED));
+}
+
+/**
+ * CPU cache maintenance for FD_BO_CACHED: call with to_gpu=false before CPU
+ * access (once the GPU is done with the bo), and with to_gpu=true after CPU
+ * writes.
+ */
+void
+fd_bo_cpu_sync(struct fd_bo *bo, uint32_t offset, uint32_t size, bool to_gpu)
+{
+   if (bo->alloc_flags & FD_BO_CACHED)
+      bo->funcs->cpu_sync(bo, offset, size, to_gpu);
 }
 
 void

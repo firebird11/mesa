@@ -225,6 +225,7 @@ struct fd_device {
    struct fd_bo_heap *default_heap;
 
    bool has_cached_coherent;
+   bool has_cached;  /* FD_BO_CACHED, needs fd_bo_funcs::cpu_sync */
 
    bool closefd; /* call close(fd) upon destruction */
 
@@ -424,6 +425,8 @@ struct fd_bo_funcs {
    int (*offset)(struct fd_bo *bo, uint64_t *offset);
    void *(*map)(struct fd_bo *bo);
    int (*cpu_prep)(struct fd_bo *bo, struct fd_pipe *pipe, uint32_t op);
+   /* only with fd_device::has_cached */
+   void (*cpu_sync)(struct fd_bo *bo, uint32_t offset, uint32_t size, bool to_gpu);
    int (*madvise)(struct fd_bo *bo, int willneed);
    uint64_t (*iova)(struct fd_bo *bo);
    void (*set_name)(struct fd_bo *bo, const char *fmt, va_list ap);

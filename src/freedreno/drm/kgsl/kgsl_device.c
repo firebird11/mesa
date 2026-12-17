@@ -36,6 +36,7 @@ kgsl_device_new(int fd)
     util_queue_init(&dev->submit_queue, "sq", 8, 1, 0, NULL);
 
     dev->bo_size = sizeof(struct kgsl_bo);
+    dev->has_cached = true;
 
     simple_mtx_init(&kgsl_dev->ts_lock, mtx_plain);
 

@@ -100,6 +100,9 @@ fd_resource_tracking_reference(struct fd_resource_tracking **ptr,
    *ptr = track;
 }
 
+/* Staging resource that the CPU only writes */
+#define FD_RESOURCE_FLAG_UPLOAD PIPE_RESOURCE_FLAG_DRV_PRIV
+
 /**
  * A resource (any buffer/texture/image/etc)
  */

@@ -194,6 +194,15 @@ realloc_bo(struct fd_resource *rsc, uint32_t size)
       COND((prsc->usage == PIPE_USAGE_STAGING) &&
            (prsc->flags & PIPE_RESOURCE_FLAG_MAP_COHERENT),
            FD_BO_CACHED_COHERENT) |
+      /* shortcut: textures only.  Buffers can be mapped persistently, and
+       * glMapBufferRange() readback is still uncached.
+       */
+      COND((prsc->usage == PIPE_USAGE_STAGING) &&
+           (prsc->target != PIPE_BUFFER) &&
+           !(prsc->flags & FD_RESOURCE_FLAG_UPLOAD) &&
+           !(prsc->bind & (PIPE_BIND_SHARED | PIPE_BIND_SCANOUT |
+                           PIPE_BIND_PROTECTED)),
+           FD_BO_CACHED) |
       COND(prsc->bind & PIPE_BIND_SHARED, FD_BO_SHARED) |
       COND(prsc->bind & PIPE_BIND_SCANOUT, FD_BO_SCANOUT) |
       COND(prsc->bind & PIPE_BIND_PROTECTED, FD_BO_SECURE | FD_BO_NOMAP);
@@ -608,7 +617,8 @@ fd_alloc_staging(struct fd_context *ctx, struct fd_resource *rsc,
    tmpl.last_level = 0;
    tmpl.bind |= PIPE_BIND_LINEAR;
    tmpl.usage = PIPE_USAGE_STAGING;
-   tmpl.flags = (usage & PIPE_MAP_READ) ? PIPE_RESOURCE_FLAG_MAP_COHERENT : 0;
+   tmpl.flags = (usage & PIPE_MAP_READ) ? PIPE_RESOURCE_FLAG_MAP_COHERENT
+                                        : FD_RESOURCE_FLAG_UPLOAD;
 
    struct pipe_resource *pstaging =
       pctx->screen->resource_create(pctx->screen, &tmpl);
@@ -708,6 +718,25 @@ fd_flush_resource(struct pipe_context *pctx, struct pipe_resource *prsc)
    fd_resource_wait(ctx, rsc, FD_BO_PREP_FLUSH);
 }
 
+/* CPU cache maintenance for the box that a transfer maps directly */
+static void
+sync_transfer(struct fd_resource *rsc, unsigned level,
+              const struct pipe_box *box, bool to_gpu)
+{
+   enum pipe_format format = rsc->b.b.format;
+
+   if (rsc->b.b.target == PIPE_BUFFER)
+      return;
+
+   uint32_t stride = fd_resource_pitch(rsc, level);
+   uint32_t start = fd_resource_offset(rsc, level, box->z) +
+                    (box->y / util_format_get_blockheight(format)) * stride;
+   uint32_t end = fd_resource_offset(rsc, level, box->z + box->depth - 1) +
+                  util_format_get_nblocksy(format, box->y + box->height) * stride;
+
+   fd_bo_cpu_sync(rsc->bo, start, MIN2(end, fd_bo_size(rsc->bo)) - start, to_gpu);
+}
+
 static void
 fd_resource_transfer_unmap(struct pipe_context *pctx,
                            struct pipe_transfer *ptrans)
@@ -718,9 +747,13 @@ fd_resource_transfer_unmap(struct pipe_context *pctx,
    struct fd_transfer *trans = fd_transfer(ptrans);
 
    if (trans->staging_prsc) {
-      if (ptrans->usage & PIPE_MAP_WRITE)
+      if (ptrans->usage & PIPE_MAP_WRITE) {
+         sync_transfer(fd_resource(trans->staging_prsc), 0, &trans->staging_box, true);
          fd_blit_from_staging(ctx, trans);
+      }
       pipe_resource_reference(&trans->staging_prsc, NULL);
+   } else if (ptrans->usage & PIPE_MAP_WRITE) {
+      sync_transfer(rsc, ptrans->level, &ptrans->box, true);
    }
 
    if (trans->upload_ptr) {
@@ -796,6 +829,7 @@ resource_transfer_map_staging(struct pipe_context *pctx,
       fd_blit_to_staging(ctx, trans);
 
       fd_resource_wait(ctx, staging_rsc, FD_BO_PREP_READ);
+      sync_transfer(staging_rsc, 0, &trans->staging_box, false);
    }
 
    ctx->stats.staging_uploads++;
@@ -832,6 +866,8 @@ resource_transfer_map_unsync(struct pipe_context *pctx,
     */
    if (!buf)
       return resource_transfer_map_staging(pctx, prsc, level, usage, box, trans);
+
+   sync_transfer(rsc, level, box, false);
 
    offset = box->y / util_format_get_blockheight(format) * trans->b.b.stride +
             box->x / util_format_get_blockwidth(format) * rsc->layout.cpp +

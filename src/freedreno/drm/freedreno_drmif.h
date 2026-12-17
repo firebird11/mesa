@@ -132,6 +132,8 @@ int fd_fence_wait(struct fd_fence *f);
 #define FD_BO_CACHED_COHERENT     BITSET_BIT(0) /* Default caching is WRITECOMBINE */
 #define FD_BO_GPUREADONLY         BITSET_BIT(1)
 #define FD_BO_NOMAP               BITSET_BIT(2) /* Hint that the bo will not be mmap'd */
+/* CPU cached but not coherent, for readback.  CPU access needs fd_bo_cpu_sync(): */
+#define FD_BO_CACHED              BITSET_BIT(3)
 
 /* Hint that the bo will be exported/shared: */
 #define FD_BO_SHARED              BITSET_BIT(4)
@@ -329,6 +331,7 @@ void fd_bo_upload(struct fd_bo *bo, void *src, unsigned off, unsigned len);
 bool fd_bo_prefer_upload(struct fd_bo *bo, unsigned len);
 int fd_bo_cpu_prep(struct fd_bo *bo, struct fd_pipe *pipe, uint32_t op);
 bool fd_bo_is_cached(struct fd_bo *bo);
+void fd_bo_cpu_sync(struct fd_bo *bo, uint32_t offset, uint32_t size, bool to_gpu);
 void fd_bo_set_metadata(struct fd_bo *bo, void *metadata, uint32_t metadata_size);
 int fd_bo_get_metadata(struct fd_bo *bo, void *metadata, uint32_t metadata_size);
 
