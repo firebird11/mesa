@@ -955,6 +955,7 @@ struct pipe_blit_info
    bool render_condition_enable; /**< whether the blit should honor the
                                  current render condition */
    bool alpha_blend; /* dst.rgb = src.rgb * src.a + dst.rgb * (1 - src.a) */
+   uint8_t rotate; /**< clockwise quarter turns, needs caps.blit_rotate */
 };
 
 /**

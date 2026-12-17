@@ -990,6 +990,7 @@ struct pipe_caps {
    bool shader_array_components;
    bool stream_output_interleave_buffers;
    bool native_fence_fd;
+   bool blit_rotate; /**< pipe_blit_info::rotate, for 8/10-bit and 565 colour */
    bool glsl_tess_levels_as_inputs;
    bool legacy_math_rules;
    bool fp16;

@@ -1443,7 +1443,7 @@ void
 dri2_blit_image(struct dri_context *ctx, struct dri_image *dst, struct dri_image *src,
                 int dstx0, int dsty0, int dstwidth, int dstheight,
                 int srcx0, int srcy0, int srcwidth, int srcheight,
-                int flush_flag)
+                unsigned rotate, int flush_flag)
 {
    struct pipe_context *pipe = ctx->st->pipe;
    struct pipe_screen *screen;
@@ -1477,6 +1477,7 @@ dri2_blit_image(struct dri_context *ctx, struct dri_image *dst, struct dri_image
    blit.src.format = src->texture->format;
    blit.mask = PIPE_MASK_RGBA;
    blit.filter = PIPE_TEX_FILTER_NEAREST;
+   blit.rotate = rotate;
 
    pipe->blit(pipe, &blit);
 

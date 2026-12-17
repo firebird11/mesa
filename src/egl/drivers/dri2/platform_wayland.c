@@ -1917,7 +1917,7 @@ dri2_wl_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw,
          dri2_ctx->dri_context, dri2_surf->current->linear_copy,
          dri2_surf->current->dri_image, 0, 0, dri2_surf->base.Width,
          dri2_surf->base.Height, 0, 0, dri2_surf->base.Width,
-         dri2_surf->base.Height, 0);
+         dri2_surf->base.Height, 0, 0);
       dri_flush_drawable(dri_drawable);
    }
 

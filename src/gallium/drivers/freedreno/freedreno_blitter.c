@@ -433,6 +433,10 @@ fd_blit(struct pipe_context *pctx, const struct pipe_blit_info *blit_info)
    if (ctx->blit && ctx->blit(ctx, &info))
       return true;
 
+   /* only the 2D engine rotates */
+   if (info.rotate)
+      return false;
+
    if (info.mask & PIPE_MASK_S) {
       fd_blit_stencil_fallback(ctx, &info);
       info.mask &= ~PIPE_MASK_S;

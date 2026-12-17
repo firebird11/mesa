@@ -702,6 +702,7 @@ fd_init_screen_caps(struct fd_screen *screen)
 
    caps->uma = true;
    caps->memobj = fd_device_version(screen->dev) >= FD_VERSION_MEMORY_FD;
+   caps->blit_rotate = screen->gen == 6 && !FD_DBG(NOBLIT);
    caps->native_fence_fd = fd_device_version(screen->dev) >= FD_VERSION_FENCE_FD;
    caps->fence_signal = screen->has_syncobj;
    caps->cull_distance = is_a6xx(screen);

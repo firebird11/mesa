@@ -235,7 +235,7 @@ loader_dri3_blit_image(struct loader_dri3_drawable *draw,
    if (dri_context)
       dri2_blit_image(dri_context, dst, src, dstx0, dsty0,
                      width, height, srcx0, srcy0,
-                     width, height, flush_flag);
+                     width, height, 0, flush_flag);
 
    if (use_blit_context)
       loader_dri3_blit_context_put();

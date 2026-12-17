@@ -785,6 +785,12 @@ emit_blit_texture_setup(fd_cs &cs, const struct pipe_blit_info *info)
 
    enum a6xx_rotation rotate = rotates[mirror_y][mirror_x];
 
+   /* ROTATE_90/180/270 are 1/2/3 clockwise quarter turns */
+   if (info->rotate) {
+      assert(rotate == ROTATE_0);
+      rotate = (enum a6xx_rotation)info->rotate;
+   }
+
    fd_ncrb<CHIP> ncrb(cs, 13);
 
    ncrb.add(GRAS_A2D_SRC_XMIN(CHIP, MIN2(sx1, sx2)));
