@@ -30,6 +30,7 @@
 #include "fd6_pack.h"
 #include "fd6_program.h"
 #include "fd6_rasterizer.h"
+#include "fd6_resource.h"
 #include "fd6_screen.h"
 #include "fd6_texture.h"
 #include "fd6_zsa.h"
@@ -187,7 +188,7 @@ compute_lrz_state(struct fd6_emit *emit) assert_dt
       rsc->lrz_valid = false;
    }
 
-   if (zsa->invalidate_lrz || !rsc->lrz_valid) {
+   if (zsa->invalidate_lrz || !rsc->lrz_valid || !fd6_lrz_samples_match(pfb)) {
       rsc->lrz_valid = false;
       memset(&lrz, 0, sizeof(lrz));
    }

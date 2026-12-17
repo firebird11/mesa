@@ -29,6 +29,18 @@ fd6_assert_valid_format(struct fd_resource *rsc, enum pipe_format format)
    assert(fd6_check_valid_format(rsc, format) == FORMAT_OK);
 }
 
+/* The LRZ buffer is sized for the sample count of the depth texture, but with
+ * EXT_multisampled_render_to_texture we render with more samples than that and
+ * the hw would write past the end of it.
+ *
+ * shortcut: no LRZ for such passes, size LRZ by pfb->samples if it costs fps.
+ */
+static inline bool
+fd6_lrz_samples_match(const struct pipe_framebuffer_state *pfb)
+{
+   return MAX2(pfb->zsbuf.texture->nr_samples, 1) == MAX2(pfb->samples, 1);
+}
+
 template <chip CHIP>
 void fd6_resource_screen_init(struct pipe_screen *pscreen);
 

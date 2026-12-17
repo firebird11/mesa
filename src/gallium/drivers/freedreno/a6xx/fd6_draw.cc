@@ -23,6 +23,7 @@
 #include "fd6_draw.h"
 #include "fd6_emit.h"
 #include "fd6_program.h"
+#include "fd6_resource.h"
 #include "fd6_screen.h"
 #include "fd6_vsc.h"
 #include "fd6_zsa.h"
@@ -630,7 +631,8 @@ do_lrz_clear(struct fd_context *ctx, enum fd_buffer_mask buffers)
 
    struct fd_resource *zsbuf = fd_resource(pfb->zsbuf.texture);
 
-   return (buffers & FD_BUFFER_DEPTH) && zsbuf->lrz;
+   return (buffers & FD_BUFFER_DEPTH) && zsbuf->lrz &&
+          fd6_lrz_samples_match(pfb);
 }
 
 static bool
