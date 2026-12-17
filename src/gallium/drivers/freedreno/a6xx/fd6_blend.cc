@@ -107,17 +107,23 @@ __fd6_setup_blend_variant(struct fd6_blend_stateobj *blend,
 
    /* sRGB + dither on a7xx goes badly: */
    bool dither = (CHIP < A7XX) ? cso->dither : false;
+   /* With DITHER_DISABLE a6xx truncates when it writes 565/4444/5551, with
+    * DITHER_IF_ALPHA_OFF it rounds, which is also what the blob uses:
+    */
+   enum adreno_rb_dither_mode dither_mode =
+      dither ? DITHER_ALWAYS :
+      (CHIP == A6XX) ? DITHER_IF_ALPHA_OFF : DITHER_DISABLE;
    bool independent_blend = cso->independent_blend_enable || is_yuv;
 
    crb.add(A6XX_RB_DITHER_CNTL(
-            .dither_mode_mrt0 = dither ? DITHER_ALWAYS : DITHER_DISABLE,
-            .dither_mode_mrt1 = dither ? DITHER_ALWAYS : DITHER_DISABLE,
-            .dither_mode_mrt2 = dither ? DITHER_ALWAYS : DITHER_DISABLE,
-            .dither_mode_mrt3 = dither ? DITHER_ALWAYS : DITHER_DISABLE,
-            .dither_mode_mrt4 = dither ? DITHER_ALWAYS : DITHER_DISABLE,
-            .dither_mode_mrt5 = dither ? DITHER_ALWAYS : DITHER_DISABLE,
-            .dither_mode_mrt6 = dither ? DITHER_ALWAYS : DITHER_DISABLE,
-            .dither_mode_mrt7 = dither ? DITHER_ALWAYS : DITHER_DISABLE,
+            .dither_mode_mrt0 = dither_mode,
+            .dither_mode_mrt1 = dither_mode,
+            .dither_mode_mrt2 = dither_mode,
+            .dither_mode_mrt3 = dither_mode,
+            .dither_mode_mrt4 = dither_mode,
+            .dither_mode_mrt5 = dither_mode,
+            .dither_mode_mrt6 = dither_mode,
+            .dither_mode_mrt7 = dither_mode,
       ))
      .add(SP_BLEND_CNTL(CHIP,
             .enable_blend = mrt_blend,
