@@ -8,6 +8,7 @@
  */
 
 #include "util/format_srgb.h"
+#include "util/rounding.h"
 #include "util/half_float.h"
 #include "util/u_dump.h"
 #include "util/u_helpers.h"
@@ -1178,6 +1179,21 @@ fd6_clear_surface(struct fd_context *ctx, fd_cs &cs,
       fprintf(stderr, "surface clear:\ndst resource: ");
       util_dump_resource(stderr, psurf->texture);
       fprintf(stderr, "\n");
+   }
+
+   /* The 2D engine is slow with 16_UNORM (it goes through R2D_FLOAT32), write
+    * the same bits in a format that it is fast with:
+    */
+   struct pipe_surface z16_surf = *psurf;
+   union pipe_color_union z16_color = {};
+   if (psurf->format == PIPE_FORMAT_Z16_UNORM &&
+       !fd_resource_ubwc_enabled(fd_resource(psurf->texture), psurf->level)) {
+      uint32_t z16 = _mesa_lroundevenf(CLAMP(color->f[0], 0.0f, 1.0f) * 0xffff);
+      z16_surf.format = PIPE_FORMAT_R4G4B4A4_UNORM;
+      for (unsigned i = 0; i < 4; i++)
+         z16_color.f[i] = ((z16 >> (4 * i)) & 0xf) / 15.0f;
+      psurf = &z16_surf;
+      color = &z16_color;
    }
 
    clear_surface_setup<CHIP>(cs, psurf, box2d, color, buffers);
