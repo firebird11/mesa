@@ -156,6 +156,7 @@ struct fd_resource {
 
    /* LRZ */
    struct fdl_lrz_layout lrz_layout;
+   uint8_t lrz_samples; /* the sample count lrz_layout is for */
    bool lrz_valid : 1;
    /* A6XX: the LRZ fast-clear buffer was set by the last LRZ clear, so draws
     * may enable GRAS_LRZ_CNTL.FC_ENABLE.

@@ -914,14 +914,16 @@ emit_clear_color(fd_ncrb<CHIP> &ncrb, enum pipe_format pfmt,
 
 template <chip CHIP>
 static void
-clear_lrz_setup(fd_cs &cs, struct fd_resource *zsbuf, struct fd_bo *lrz, double depth)
+clear_lrz_setup(fd_cs &cs, struct fd_resource *zsbuf,
+                const struct fdl_lrz_layout *lrz_layout,
+                struct fd_bo *lrz, double depth)
 {
    fd_ncrb<CHIP> ncrb(cs, 15);
 
    ncrb.add(GRAS_A2D_DEST_TL(CHIP, .x = 0, .y = 0));
    ncrb.add(GRAS_A2D_DEST_BR(CHIP,
-      .x = zsbuf->lrz_layout.lrz_pitch - 1,
-      .y = zsbuf->lrz_layout.lrz_height * zsbuf->b.b.array_size - 1,
+      .x = lrz_layout->lrz_pitch - 1,
+      .y = lrz_layout->lrz_height * zsbuf->b.b.array_size - 1,
    ));
 
    union pipe_color_union clear_color = { .f = {depth} };
@@ -935,12 +937,13 @@ clear_lrz_setup(fd_cs &cs, struct fd_resource *zsbuf, struct fd_bo *lrz, double 
       .color_swap = WZYX,
    ));
    ncrb.add(A6XX_RB_A2D_DEST_BUFFER_BASE(.bo = lrz));
-   ncrb.add(A6XX_RB_A2D_DEST_BUFFER_PITCH(zsbuf->lrz_layout.lrz_pitch * 2));
+   ncrb.add(A6XX_RB_A2D_DEST_BUFFER_PITCH(lrz_layout->lrz_pitch * 2));
 }
 
 template <chip CHIP>
 void
 fd6_clear_lrz(fd_cs &cs, struct fd_resource *zsbuf,
+              const struct fdl_lrz_layout *lrz_layout,
               struct fd_bo *lrz, double depth)
 {
    if (DEBUG_BLIT) {
@@ -949,7 +952,7 @@ fd6_clear_lrz(fd_cs &cs, struct fd_resource *zsbuf,
       fprintf(stderr, "\n");
    }
 
-   clear_lrz_setup<CHIP>(cs, zsbuf, lrz, depth);
+   clear_lrz_setup<CHIP>(cs, zsbuf, lrz_layout, lrz, depth);
 
    /*
     * Blit command:

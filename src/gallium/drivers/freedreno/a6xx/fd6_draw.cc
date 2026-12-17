@@ -631,10 +631,26 @@ do_lrz_clear(struct fd_context *ctx, enum fd_buffer_mask buffers)
 
    struct fd_resource *zsbuf = fd_resource(pfb->zsbuf.texture);
 
-   return (buffers & FD_BUFFER_DEPTH) && zsbuf->lrz &&
-          fd6_lrz_samples_match(pfb);
+   return (buffers & FD_BUFFER_DEPTH) && zsbuf->lrz;
 }
 
+/* We need to do multisample clears on the 3d pipe, because the 2d pipe gets them
+ * wrong in sysmem.  But ms-rtt always renders to GMEM (see use_bypass()).
+ */
+static bool
+needs_3d_clear(const struct pipe_framebuffer_state *pfb)
+{
+   if (pfb->samples <= 1)
+      return false;
+
+   for (unsigned i = 0; i < pfb->nr_cbufs; i++)
+      if (pfb->cbufs[i].texture && pfb->cbufs[i].nr_samples)
+         return false;
+
+   return true;
+}
+
+template <chip CHIP>
 static bool
 fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
           const union pipe_color_union *color, double depth,
@@ -643,14 +659,25 @@ fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
    struct pipe_framebuffer_state *pfb = &ctx->batch->framebuffer;
    struct fd_batch_subpass *subpass = ctx->batch->subpass;
    unsigned color_buffers = buffers >> 2;
+   bool lrz_clear = do_lrz_clear(ctx, buffers);
+   bool new_lrz = false;
+   bool clear_3d = needs_3d_clear(pfb);
 
-   if (pfb->samples > 1) {
-      /* we need to do multisample clear on 3d pipe, so fallback to u_blitter.
-       * But we do this ourselves so that we can still benefit from LRZ, as
-       * normally zfunc==ALWAYS would invalidate LRZ.  So we want to mark the
-       * LRZ state as valid *after* the fallback clear.
+   if (clear_3d) {
+      /* Fallback to u_blitter.  But we do this ourselves so that we can still
+       * benefit from LRZ, as normally zfunc==ALWAYS would invalidate LRZ.  So
+       * we want to mark the LRZ state as valid *after* the fallback clear.
        */
       fd_blitter_clear(&ctx->base, (unsigned)buffers, color, depth, stencil);
+   }
+
+   /* The old contents are gone, so this is where the LRZ buffer can switch to
+    * the sample count we render with:
+    */
+   if (lrz_clear && !fd6_lrz_usable(ctx->batch)) {
+      lrz_clear = fd6_lrz_set_samples<CHIP>(fd_resource(pfb->zsbuf.texture),
+                                            MAX2(pfb->samples, 1));
+      new_lrz = lrz_clear;
    }
 
    /* If we are clearing after draws, split out a new subpass:
@@ -659,7 +686,7 @@ fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
       /* If we won't be able to do any fast-clears, avoid pointlessly
        * splitting out a new subpass:
        */
-      if (pfb->samples > 1 && !do_lrz_clear(ctx, buffers))
+      if (clear_3d && !lrz_clear)
          return true;
 
       subpass = fd_batch_create_subpass(ctx->batch);
@@ -669,20 +696,25 @@ fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
        * new pass.  Otherwise unconditional writes to the depth buffer
        * would cause LRZ state to be invalid.
        */
-      if (do_lrz_clear(ctx, buffers)) {
-         struct fd_resource *zsbuf = fd_resource(pfb->zsbuf.texture);
-
-         fd_bo_del(subpass->lrz);
-         subpass->lrz = fd_bo_new(ctx->screen->dev, fd_bo_size(zsbuf->lrz),
-                                  FD_BO_NOMAP |
-                                  COND(zsbuf->b.b.bind & PIPE_BIND_PROTECTED,
-                                       FD_BO_SECURE), "lrz");
-         fd_bo_del(zsbuf->lrz);
-         zsbuf->lrz = fd_bo_ref(subpass->lrz);
-      }
+      new_lrz |= lrz_clear;
    }
 
-   if (do_lrz_clear(ctx, buffers)) {
+   if (new_lrz) {
+      struct fd_resource *zsbuf = fd_resource(pfb->zsbuf.texture);
+
+      if (subpass->lrz)
+         fd_bo_del(subpass->lrz);
+      subpass->lrz = fd_bo_new(ctx->screen->dev,
+                               zsbuf->lrz_layout.lrz_total_size,
+                               FD_BO_NOMAP |
+                               COND(zsbuf->b.b.bind & PIPE_BIND_PROTECTED,
+                                    FD_BO_SECURE), "lrz");
+      subpass->lrz_layout = zsbuf->lrz_layout;
+      fd_bo_del(zsbuf->lrz);
+      zsbuf->lrz = fd_bo_ref(subpass->lrz);
+   }
+
+   if (lrz_clear) {
       struct fd_resource *zsbuf = fd_resource(pfb->zsbuf.texture);
 
       zsbuf->lrz_valid = true;
@@ -703,7 +735,7 @@ fd6_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
    }
 
    /* We've already done the fallback 3d clear: */
-   if (pfb->samples > 1)
+   if (clear_3d)
       return true;
 
    u_foreach_bit (i, color_buffers)
@@ -724,7 +756,7 @@ fd6_draw_init(struct pipe_context *pctx)
    disable_thread_safety_analysis
 {
    struct fd_context *ctx = fd_context(pctx);
-   ctx->clear = fd6_clear;
+   ctx->clear = fd6_clear<CHIP>;
    ctx->update_draw = fd6_update_draw<CHIP>;
    fd6_update_draw<CHIP>(ctx);
 }

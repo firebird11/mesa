@@ -295,11 +295,11 @@ emit_zs(fd_crb &crb, struct pipe_surface *zsbuf, const struct fd_gmem_stateobj *
 
 template <chip CHIP>
 static inline bool
-lrzfc_enabled(struct fd_resource *zsbuf)
+lrzfc_enabled(struct fd_batch_subpass *subpass)
 {
-   if ((CHIP < A7XX) || FD_DBG(NOLRZFC) || !zsbuf)
+   if ((CHIP < A7XX) || FD_DBG(NOLRZFC) || !subpass->lrz)
       return false;
-   return fdl6_lrz_fc_fully_covered(&zsbuf->lrz_layout);
+   return fdl6_lrz_fc_fully_covered(&subpass->lrz_layout);
 }
 
 template <chip CHIP>
@@ -338,14 +338,12 @@ emit_lrz(fd_cs &cs, struct fd_batch *batch, struct fd_batch_subpass *subpass)
 
    fd_crb crb(cs, 9);
 
-   struct fd_resource *zsbuf = fd_resource(pfb->zsbuf.texture);
-
    crb.attach_bo(subpass->lrz);
 
    crb.add(GRAS_LRZ_BUFFER_BASE(CHIP, .bo = subpass->lrz));
    crb.add(GRAS_LRZ_BUFFER_PITCH(CHIP,
-      .pitch = zsbuf->lrz_layout.lrz_pitch * sizeof(uint16_t),
-      .array_pitch = zsbuf->lrz_layout.lrz_layer_size,
+      .pitch = subpass->lrz_layout.lrz_pitch * sizeof(uint16_t),
+      .array_pitch = subpass->lrz_layout.lrz_layer_size,
    ));
    crb.add(A6XX_GRAS_LRZ_VIEW_INFO(
       .base_layer = pfb->zsbuf.first_layer,
@@ -353,8 +351,8 @@ emit_lrz(fd_cs &cs, struct fd_batch *batch, struct fd_batch_subpass *subpass)
       .base_mip_level = pfb->zsbuf.level,
    ));
    crb.add(A6XX_GRAS_LRZ_FAST_CLEAR_BUFFER_BASE(
-      .bo = zsbuf->lrz_layout.lrz_fc_size ? subpass->lrz : NULL,
-      .bo_offset = zsbuf->lrz_layout.lrz_fc_offset
+      .bo = subpass->lrz_layout.lrz_fc_size ? subpass->lrz : NULL,
+      .bo_offset = subpass->lrz_layout.lrz_fc_offset
    ));
 
    if (CHIP >= A7XX) {
@@ -363,13 +361,13 @@ emit_lrz(fd_cs &cs, struct fd_batch *batch, struct fd_batch_subpass *subpass)
       ));
       crb.add(GRAS_LRZ_CNTL2(CHIP,
          .disable_on_wrong_dir = false,
-         .fc_enable = lrzfc_enabled<CHIP>(zsbuf),
+         .fc_enable = lrzfc_enabled<CHIP>(subpass),
       ));
    }
 
    if (CHIP >= A8XX) {
       crb.add(GRAS_LRZ_BUFFER_SLICE_PITCH(CHIP,
-         zsbuf->lrz_layout.lrz_slice_pitch
+         subpass->lrz_layout.lrz_slice_pitch
       ));
    }
 }
@@ -421,13 +419,13 @@ emit_lrz_clears(struct fd_batch *batch)
          fd_pkt4(cs, 1)
             .add(GRAS_LRZ_CNTL(CHIP, .enable = true, .fc_enable = true));
          fd6_event_write<CHIP>(ctx, cs, FD_LRZ_CLEAR);
-      } else if (lrzfc_enabled<CHIP>(zsbuf)) {
+      } else if (lrzfc_enabled<CHIP>(subpass)) {
          emit_lrz<CHIP>(cs, batch, subpass);
          fd_pkt4(cs, 1)
             .add(GRAS_LRZ_DEPTH_CLEAR(CHIP, subpass->clear_depth));
          fd6_event_write<CHIP>(ctx, cs, FD_LRZ_CLEAR);
       } else {
-         fd6_clear_lrz<CHIP>(cs, zsbuf, subpass->lrz, subpass->clear_depth);
+         fd6_clear_lrz<CHIP>(cs, zsbuf, &subpass->lrz_layout, subpass->lrz, subpass->clear_depth);
       }
 
       count++;

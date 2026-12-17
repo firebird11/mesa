@@ -188,7 +188,7 @@ compute_lrz_state(struct fd6_emit *emit) assert_dt
       rsc->lrz_valid = false;
    }
 
-   if (zsa->invalidate_lrz || !rsc->lrz_valid || !fd6_lrz_samples_match(pfb)) {
+   if (zsa->invalidate_lrz || !rsc->lrz_valid || !fd6_lrz_usable(ctx->batch)) {
       rsc->lrz_valid = false;
       memset(&lrz, 0, sizeof(lrz));
    }

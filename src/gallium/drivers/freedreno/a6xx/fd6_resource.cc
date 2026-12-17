@@ -234,18 +234,41 @@ fd6_validate_format(struct fd_context *ctx, struct fd_resource *rsc,
    }
 }
 
+/* Switch the LRZ layout to the given sample count.  The caller has to allocate
+ * a new LRZ buffer.  Returns false, and changes nothing, if LRZ is not possible.
+ */
+template <chip CHIP>
+bool
+fd6_lrz_set_samples(struct fd_resource *rsc, unsigned samples)
+{
+   uint32_t nr_layers = rsc->b.b.array_size;
+   assert(nr_layers);
+
+   struct fdl_layout layout = {};
+   layout.width0 = rsc->layout.width0;
+   layout.height0 = rsc->layout.height0;
+   layout.nr_samples = samples;
+
+   struct fdl_lrz_layout lrz_layout;
+   fdl6_lrz_layout_init<CHIP>(&lrz_layout, &layout, 0, 0,
+                              fd_screen(rsc->b.b.screen)->info, 0, nr_layers);
+
+   if (!lrz_layout.lrz_total_size)
+      return false;
+
+   rsc->lrz_layout = lrz_layout;
+   rsc->lrz_samples = samples;
+   return true;
+}
+FD_GENX(fd6_lrz_set_samples);
+
 template <chip CHIP>
 static void
 setup_lrz(struct fd_resource *rsc)
 {
    struct fd_screen *screen = fd_screen(rsc->b.b.screen);
-   uint32_t nr_layers = rsc->b.b.array_size;
-   assert(nr_layers);
 
-   fdl6_lrz_layout_init<CHIP>(&rsc->lrz_layout, &rsc->layout, 0, 0,
-                              screen->info, 0, nr_layers);
-
-   if (!rsc->lrz_layout.lrz_total_size)
+   if (!fd6_lrz_set_samples<CHIP>(rsc, MAX2(rsc->b.b.nr_samples, 1)))
       return;
 
    rsc->lrz = fd_bo_new(screen->dev, rsc->lrz_layout.lrz_total_size,

@@ -17,6 +17,7 @@
 
 #include "freedreno_context.h"
 #include "freedreno_fence.h"
+#include "freedreno/fdl/freedreno_lrz_layout.h"
 #include "freedreno_util.h"
 
 #ifdef __cplusplus
@@ -70,9 +71,10 @@ struct fd_batch_subpass {
     * The fd_resource::lrz always tracks the current lrz buffer, but at
     * binning/gmem time we need to know what was the current lrz buffer
     * at the time draws were emitted to the subpass.  Which is tracked
-    * here.
+    * here.  Same for its layout, which depends on the sample count.
     */
    struct fd_bo *lrz;
+   struct fdl_lrz_layout lrz_layout;
 };
 
 /**

@@ -149,8 +149,10 @@ fd_batch_create_subpass(struct fd_batch *batch)
    /* This new subpass inherits the current subpass.. this is replaced
     * if there is a depth clear
     */
-   if (batch->subpass->lrz)
+   if (batch->subpass->lrz) {
       subpass->lrz = fd_bo_ref(batch->subpass->lrz);
+      subpass->lrz_layout = batch->subpass->lrz_layout;
+   }
 
    batch->subpass = subpass;
 
@@ -408,14 +410,14 @@ fd_batch_set_fb(struct fd_batch *batch, const struct pipe_framebuffer_state *pfb
 
    struct fd_resource *zsbuf = fd_resource(pfb->zsbuf.texture);
 
-   /* Switching back to a batch we'd previously started constructing shouldn't
-    * result in a different lrz.  The dependency tracking should avoid another
-    * batch writing/clearing our depth buffer.
+   /* If we switch back to a batch that did not use its depth buffer so far,
+    * another batch could have replaced the lrz in the meantime.  The batch keeps
+    * the old one, and a6xx does not use LRZ until the next depth clear, see
+    * fd6_lrz_usable().
     */
-   if (batch->subpass->lrz) {
-      assert(batch->subpass->lrz == zsbuf->lrz);
-   } else if (zsbuf->lrz) {
+   if (!batch->subpass->lrz && zsbuf->lrz) {
       batch->subpass->lrz = fd_bo_ref(zsbuf->lrz);
+      batch->subpass->lrz_layout = zsbuf->lrz_layout;
    }
 }
 
