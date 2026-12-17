@@ -580,6 +580,20 @@ dri2_teardown_device(struct dri2_egl_display *dri2_dpy)
 { /* noop */
 }
 
+
+#ifdef HAVE_ANDROID_PLATFORM
+/* The flush at swap still resolves MSAA.  The fence has to cover that, or the
+ * consumer reads the buffer too early. */
+static inline bool
+droid_fence_after_flush(const struct dri2_egl_surface *dri2_surf)
+{
+   return dri2_surf->base.Config->Samples > 1;
+}
+#endif
+
+void
+dri2_surf_update_fence_fd(_EGLContext *ctx, _EGLDisplay *disp,
+                          _EGLSurface *surf);
 void
 dri2_flush_drawable_for_swapbuffers_flags(
    _EGLDisplay *disp, _EGLSurface *draw,

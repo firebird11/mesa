@@ -779,6 +779,9 @@ droid_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw,
    dri2_flush_drawable_for_swapbuffers_flags(disp, draw,
                                              __DRI2_NOTHROTTLE_SWAPBUFFER);
 
+   if (droid_fence_after_flush(dri2_surf))
+      dri2_surf_update_fence_fd(_eglGetCurrentContext(), disp, draw);
+
    if (dri2_dpy->pure_swrast) {
       driSwapBuffers(dri2_surf->dri_drawable, n_rects, rects);
       if (dri2_surf->buffer)

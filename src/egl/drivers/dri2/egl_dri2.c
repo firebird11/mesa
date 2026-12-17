@@ -1389,7 +1389,7 @@ dri2_destroy_surface(_EGLDisplay *disp, _EGLSurface *surf)
    return ret;
 }
 
-static void
+void
 dri2_surf_update_fence_fd(_EGLContext *ctx, _EGLDisplay *disp,
                           _EGLSurface *surf)
 {
@@ -1681,7 +1681,11 @@ dri2_swap_buffers_with_damage(_EGLDisplay *disp, _EGLSurface *surf,
    _EGLContext *ctx = _eglGetCurrentContext();
    EGLBoolean ret;
 
-   if (ctx && surf)
+   if (ctx && surf
+#ifdef HAVE_ANDROID_PLATFORM
+       && !droid_fence_after_flush(dri2_egl_surface(surf))
+#endif
+      )
       dri2_surf_update_fence_fd(ctx, disp, surf);
    ret = dri2_dpy->vtbl->swap_buffers(disp, surf, rects, n_rects);
 
