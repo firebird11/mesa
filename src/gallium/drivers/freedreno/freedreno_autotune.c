@@ -176,6 +176,8 @@ fd_autotune_use_bypass(struct fd_autotune *at, struct fd_batch *batch)
       if (pfb->cbufs[i].texture && pfb->cbufs[i].nr_samples)
          return fallback_use_bypass(batch);
    }
+   if (pfb->zsbuf.texture && pfb->zsbuf.nr_samples)
+      return fallback_use_bypass(batch);
 
    struct fd_batch_history *history = get_history(at, batch);
    if (!history)
