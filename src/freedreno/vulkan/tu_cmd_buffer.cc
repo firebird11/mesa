@@ -1773,17 +1773,14 @@ tu6_emit_tile_select(struct tu_cmd_buffer *cmd,
    const struct tu_vsc_config *vsc = tu_vsc_config(cmd, tiling);
    bool hw_binning = use_hw_binning(cmd);
 
-   tu_set_render_mode<CHIP>(cs, { .mode = RM6_BIN_RENDER_START, .uses_gmem = true });
-
-   if (CHIP == A6XX && cmd->device->physical_device->has_preemption) {
-      if (cmd->usage_flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT)
-         tu_cs_set_writeable(cs, true);
-
-      tu_emit_vsc<CHIP>(cmd, &cmd->cs);
-
-      if (cmd->usage_flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT)
-         tu_cs_set_writeable(cs, false);
-   }
+   /* Without a binning pass, RM6_BIN_RENDER_START leaves the CP in a state
+    * where the first IB2 of the next binning pass can spin in the SQE firmware
+    * for ~150M cycles if the GPU goes into IFPC in between (seen on a640).
+    */
+   tu_set_render_mode<CHIP>(cs, {
+      .mode = CHIP == A6XX && !hw_binning ? RM6_BIN_DIRECT : RM6_BIN_RENDER_START,
+      .uses_gmem = true,
+   });
 
    unsigned views = tu_fdm_num_layers(cmd);
    unsigned layers = MAX2(cmd->state.pass->num_views,
@@ -1872,7 +1869,34 @@ tu6_emit_tile_select(struct tu_cmd_buffer *cmd,
 
    unsigned slot = ffs(tile->slot_mask) - 1;
 
-   if (hw_binning) {
+   if (hw_binning && CHIP == A6XX) {
+      /* CP_SET_BIN_DATA5_OFFSET reads the VSC registers on a6xx, which don't
+       * survive preemption, so it needs them re-emitted and a WAIT_FOR_ME per
+       * tile. Absolute addresses need neither.
+       */
+      const bool simultaneous_use =
+         cmd->usage_flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
+
+      tu_cs_emit_pkt7(cs, CP_SET_MODE, 1);
+      tu_cs_emit(cs, 0x0);
+
+      if (simultaneous_use)
+         tu_cs_set_writeable(cs, true);
+
+      tu_cs_emit_pkt7(cs, CP_SET_BIN_DATA5, 7);
+      tu_cs_emit(cs, vsc->pipe_sizes[tile->pipe] |
+                     CP_SET_BIN_DATA5_0_VSC_N(slot) |
+                     CP_SET_BIN_DATA5_0_VSC_MASK(tile->slot_mask >> slot));
+      tu_emit_vis_stream_patchpoint(
+         cmd, cs, cmd->vsc_draw_strm_offset + tile->pipe * cmd->vsc_draw_strm_pitch);
+      tu_emit_vis_stream_patchpoint(
+         cmd, cs, cmd->vsc_draw_strm_size_offset + tile->pipe * 4);
+      tu_emit_vis_stream_patchpoint(
+         cmd, cs, cmd->vsc_prim_strm_offset + tile->pipe * cmd->vsc_prim_strm_pitch);
+
+      if (simultaneous_use)
+         tu_cs_set_writeable(cs, false);
+   } else if (hw_binning) {
       bool abs_mask =
          cmd->device->physical_device->info->props.has_abs_bin_mask;
       tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
@@ -3936,12 +3960,8 @@ tu6_tile_render_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
        * registers, but we should be safe because we're only setting it to the
        * same value it had before.
        *
-       * TODO: On a6xx, we have to emit this per-bin or make the amble include
-       * these registers, because CP_SET_BIN_DATA5_OFFSET will use the
-       * register instead of the pseudo register and its value won't survive
-       * across preemptions. The blob seems to take the second approach and
-       * emits the preamble lazily. We chose the per-bin approach but blob's
-       * should be a better one.
+       * On a6xx only the binning pass uses these registers, the tiles get
+       * absolute addresses (see tu6_emit_tile_select()).
        */
        if (cmd->usage_flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT)
          tu_cs_set_writeable(cs, true);
@@ -4125,7 +4145,9 @@ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
    tu_cs_emit_call(cs, &cmd->tile_store_cs);
 
    tu_clone_trace_range<CHIP>(cmd, cs, &cmd->trace, cmd->trace_renderpass_start, u_trace_end_iterator(&cmd->rp_trace));
-   tu_cs_emit_wfi(cs);
+   /* Not needed on a6xx, fd6 doesn't wait here either. */
+   if (CHIP != A6XX)
+      tu_cs_emit_wfi(cs);
 
    tu_set_render_mode<CHIP>(cs, {RM6_BIN_RENDER_END});
 
