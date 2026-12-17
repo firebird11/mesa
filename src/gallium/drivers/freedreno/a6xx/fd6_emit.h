@@ -431,6 +431,9 @@ template <chip CHIP>
 void fd6_emit_cs_state(struct fd_context *ctx, fd_cs &cs,
                        struct fd6_compute_state *cp) assert_dt;
 
+void fd6_emit_render_cntl(fd_cs &cs, struct fd_screen *screen,
+                          const struct pipe_framebuffer_state *pfb, bool fs_disable);
+
 template <chip CHIP>
 void fd6_emit_gmem_cache_cntl(fd_cs &cs, struct fd_screen *screen, bool gmem);
 

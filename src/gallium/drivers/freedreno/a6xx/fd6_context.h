@@ -137,6 +137,9 @@ struct fd6_context {
        * stateobjs, but doesn't necessarily change as frequently:
        */
       struct fd6_lrz_state lrz;
+
+      /* a6xx RB_RENDER_CNTL.FS_DISABLE, part of FD6_GROUP_PROG_FB_RAST: */
+      bool fs_disable;
    } last;
 };
 

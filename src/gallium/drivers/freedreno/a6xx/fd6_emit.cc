@@ -79,10 +79,15 @@ build_vbo_state(struct fd6_emit *emit) assert_dt
 static enum a6xx_ztest_mode
 compute_ztest_mode(struct fd6_emit *emit, bool lrz_valid) assert_dt
 {
+   struct fd_context *ctx = emit->ctx;
+
+   /* FS_DISABLE requires early Z, the hw hangs otherwise: */
+   if (fd6_context(ctx)->last.fs_disable)
+      return A6XX_EARLY_Z;
+
    if (emit->prog->lrz_mask.z_mode != A6XX_INVALID_ZTEST)
       return emit->prog->lrz_mask.z_mode;
 
-   struct fd_context *ctx = emit->ctx;
    struct fd6_zsa_stateobj *zsa = fd6_zsa_stateobj(ctx->zsa);
    const struct ir3_shader_variant *fs = emit->fs;
    /* Drops samples after the FS, like a discard: */
@@ -277,9 +282,32 @@ build_scissor(struct fd6_emit *emit) assert_dt
    return crb;
 }
 
+/* Nothing that the FS does is visible (shadow maps, depth pre-pass), so the hw
+ * can skip it.  Same conditions as tu_calc_disable_fs().
+ */
+static bool
+can_disable_fs(struct fd6_emit *emit) assert_dt
+{
+   struct fd_context *ctx = emit->ctx;
+   struct pipe_framebuffer_state *pfb = &ctx->batch->framebuffer;
+   struct fd6_blend_stateobj *blend = fd6_blend_stateobj(ctx->blend);
+   const struct ir3_shader_variant *fs = emit->fs;
+
+   for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
+      if (pfb->cbufs[i].texture &&
+          (blend->all_mrt_write_mask & (0xf << (4 * i))))
+         return false;
+   }
+
+   return fs->has_no_side_effects && fs->has_no_ds_effects &&
+          !blend->base.alpha_to_coverage &&
+          !fd6_zsa_stateobj(ctx->zsa)->alpha_test;
+}
+
 /* Combination of FD_DIRTY_FRAMEBUFFER | FD_DIRTY_RASTERIZER_DISCARD |
  * FD_DIRTY_PROG | FD_DIRTY_DUAL_BLEND
  */
+template <chip CHIP>
 static struct fd_ringbuffer *
 build_prog_fb_rast(struct fd6_emit *emit) assert_dt
 {
@@ -288,7 +316,7 @@ build_prog_fb_rast(struct fd6_emit *emit) assert_dt
    const struct fd6_program_state *prog = fd6_emit_get_prog(emit);
    const struct ir3_shader_variant *fs = emit->fs;
 
-   fd_crb crb(ctx->batch->submit, 5);
+   fd_cs cs(ctx->batch->submit, 4 * 18);
 
    unsigned nr = pfb->nr_cbufs;
 
@@ -299,15 +327,6 @@ build_prog_fb_rast(struct fd6_emit *emit) assert_dt
 
    if (blend->use_dual_src_blend)
       nr++;
-
-   crb.add(A6XX_RB_PS_OUTPUT_CNTL(
-      .dual_color_in_enable = blend->use_dual_src_blend,
-      .frag_writes_z = fs->writes_pos,
-      .frag_writes_sampmask = fs->writes_smask && pfb->samples > 1,
-      .frag_writes_stencilref = fs->writes_stencilref,
-   ));
-   crb.add(A6XX_RB_PS_MRT_CNTL(.mrt = nr))
-      .add(A6XX_SP_PS_MRT_CNTL(.mrt = nr));
 
    unsigned mrt_components = 0;
    for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
@@ -328,11 +347,31 @@ build_prog_fb_rast(struct fd6_emit *emit) assert_dt
 
    mrt_components &= prog->mrt_components;
 
-   crb.add(A6XX_SP_PS_OUTPUT_MASK(.dword = mrt_components))
-      .add(A6XX_RB_PS_OUTPUT_MASK(.dword = mrt_components));
+   with_crb (cs, 5) {
+      crb.add(A6XX_RB_PS_OUTPUT_CNTL(
+         .dual_color_in_enable = blend->use_dual_src_blend,
+         .frag_writes_z = fs->writes_pos,
+         .frag_writes_sampmask = fs->writes_smask && pfb->samples > 1,
+         .frag_writes_stencilref = fs->writes_stencilref,
+      ));
+      crb.add(A6XX_RB_PS_MRT_CNTL(.mrt = nr))
+         .add(A6XX_SP_PS_MRT_CNTL(.mrt = nr));
+      crb.add(A6XX_SP_PS_OUTPUT_MASK(.dword = mrt_components))
+         .add(A6XX_RB_PS_OUTPUT_MASK(.dword = mrt_components));
+   }
 
+   /* The binning pass has its own value, see fd6_emit_tile_init() */
+   if (CHIP == A6XX) {
+      bool cp_reg_write = ctx->screen->info->props.has_cp_reg_write;
 
-   return crb;
+      fd_pkt7(cs, CP_COND_REG_EXEC, 2)
+         .add(CP_COND_REG_EXEC_0_MODE(RENDER_MODE) |
+              CP_COND_REG_EXEC_0_GMEM | CP_COND_REG_EXEC_0_SYSMEM)
+         .add(RENDER_MODE_CP_COND_REG_EXEC_1_DWORDS(cp_reg_write ? 4 : 2));
+      fd6_emit_render_cntl(cs, ctx->screen, pfb, fd6_context(ctx)->last.fs_disable);
+   }
+
+   return cs;
 }
 
 static struct fd_ringbuffer *
@@ -587,6 +626,17 @@ fd6_emit_3d_state(fd_cs &cs, struct fd6_emit *emit)
       emit->dirty_groups |= BIT(FD6_GROUP_FS_BINDLESS);
    }
 
+   /* Blend/zsa change often, FS_DISABLE rarely: */
+   if (CHIP == A6XX &&
+       (emit->dirty_groups & (BIT(FD6_GROUP_PROG_FB_RAST) |
+                              BIT(FD6_GROUP_BLEND) | BIT(FD6_GROUP_ZSA)))) {
+      bool fs_disable = can_disable_fs(emit);
+      if (fs_disable != fd6_context(ctx)->last.fs_disable) {
+         fd6_context(ctx)->last.fs_disable = fs_disable;
+         emit->dirty_groups |= BIT(FD6_GROUP_PROG_FB_RAST) | BIT(FD6_GROUP_LRZ);
+      }
+   }
+
    u_foreach_bit (b, emit->dirty_groups) {
       enum fd6_state_id group = (enum fd6_state_id)b;
       struct fd_ringbuffer *state = NULL;
@@ -634,7 +684,7 @@ fd6_emit_3d_state(fd_cs &cs, struct fd6_emit *emit)
          fd6_state_add_group(&emit->state, state, FD6_GROUP_RASTERIZER);
          break;
       case FD6_GROUP_PROG_FB_RAST:
-         state = build_prog_fb_rast(emit);
+         state = build_prog_fb_rast<CHIP>(emit);
          fd6_state_take_group(&emit->state, state, FD6_GROUP_PROG_FB_RAST);
          break;
       case FD6_GROUP_BLEND:

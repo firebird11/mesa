@@ -613,6 +613,58 @@ patch_fb_read_sysmem(struct fd_batch *batch)
    util_dynarray_clear(&batch->fb_read_patches);
 }
 
+/* a6xx RB_RENDER_CNTL.  Also emitted per draw, see build_prog_fb_rast() */
+void
+fd6_emit_render_cntl(fd_cs &cs, struct fd_screen *screen,
+                     const struct pipe_framebuffer_state *pfb, bool fs_disable)
+{
+   bool depth_ubwc_enable = false;
+   uint32_t mrts_ubwc_enable = 0;
+   int i;
+
+   if (pfb->zsbuf.texture) {
+      struct fd_resource *rsc = fd_resource(pfb->zsbuf.texture);
+      depth_ubwc_enable =
+         fd_resource_ubwc_enabled(rsc, pfb->zsbuf.level);
+   }
+
+   for (i = 0; i < pfb->nr_cbufs; i++) {
+      if (!pfb->cbufs[i].texture)
+         continue;
+
+      const struct pipe_surface *psurf = &pfb->cbufs[i];
+      struct fd_resource *rsc = fd_resource(psurf->texture);
+
+      if (fd_resource_ubwc_enabled(rsc, psurf->level))
+         mrts_ubwc_enable |= 1 << i;
+
+      /* Chroma plane is MRT(i+1); flag it too if it's UBWC. */
+      if (fd_format_is_planar_yuv(psurf->format)) {
+         struct fd_resource *uv_rsc = fd_resource_plane(psurf->texture, 1);
+         if (fd_resource_ubwc_enabled(uv_rsc, psurf->level))
+            mrts_ubwc_enable |= 1 << (i + 1);
+      }
+   }
+
+   struct fd_reg_pair rb_render_cntl = RB_RENDER_CNTL(
+         A6XX,
+         .ccusinglecachelinesize = 2,
+         .fs_disable = fs_disable,
+         .flag_depth = depth_ubwc_enable,
+         .flag_mrts = mrts_ubwc_enable,
+   );
+
+   if (screen->info->props.has_cp_reg_write) {
+      fd_pkt7(cs, CP_REG_WRITE, 3)
+         .add(CP_REG_WRITE_0(TRACK_RENDER_CNTL))
+         .add(CP_REG_WRITE_1(rb_render_cntl.reg))
+         .add(CP_REG_WRITE_2(rb_render_cntl.value));
+   } else {
+      fd_pkt4(cs, 1)
+         .add(rb_render_cntl);
+   }
+}
+
 template <chip CHIP>
 static void
 update_render_cntl(fd_cs &cs, struct fd_screen *screen,
@@ -633,51 +685,7 @@ update_render_cntl(fd_cs &cs, struct fd_screen *screen,
       return;
    }
 
-   bool depth_ubwc_enable = false;
-   uint32_t mrts_ubwc_enable = 0;
-   int i;
-
-   if (pfb->zsbuf.texture) {
-      struct fd_resource *rsc = fd_resource(pfb->zsbuf.texture);
-      depth_ubwc_enable =
-         fd_resource_ubwc_enabled(rsc, pfb->zsbuf.level);
-   }
-
-   for (i = 0; i < pfb->nr_cbufs; i++) {
-      if (!pfb->cbufs[i].texture)
-         continue;
-
-      struct pipe_surface *psurf = &pfb->cbufs[i];
-      struct fd_resource *rsc = fd_resource(psurf->texture);
-
-      if (fd_resource_ubwc_enabled(rsc, psurf->level))
-         mrts_ubwc_enable |= 1 << i;
-
-      /* Chroma plane is MRT(i+1); flag it too if it's UBWC. */
-      if (fd_format_is_planar_yuv(psurf->format)) {
-         struct fd_resource *uv_rsc = fd_resource_plane(psurf->texture, 1);
-         if (fd_resource_ubwc_enabled(uv_rsc, psurf->level))
-            mrts_ubwc_enable |= 1 << (i + 1);
-      }
-   }
-
-   struct fd_reg_pair rb_render_cntl = RB_RENDER_CNTL(
-         CHIP,
-         .ccusinglecachelinesize = 2,
-         .fs_disable = binning,
-         .flag_depth = depth_ubwc_enable,
-         .flag_mrts = mrts_ubwc_enable,
-   );
-
-   if (screen->info->props.has_cp_reg_write) {
-      fd_pkt7(cs, CP_REG_WRITE, 3)
-         .add(CP_REG_WRITE_0(TRACK_RENDER_CNTL))
-         .add(CP_REG_WRITE_1(rb_render_cntl.reg))
-         .add(CP_REG_WRITE_2(rb_render_cntl.value));
-   } else {
-      fd_pkt4(cs, 1)
-         .add(rb_render_cntl);
-   }
+   fd6_emit_render_cntl(cs, screen, pfb, binning);
 }
 
 template <chip CHIP>
