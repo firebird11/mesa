@@ -452,7 +452,13 @@ struct pipe_framebuffer_state
     */
    bool downscale_cbufs:1;
 
-   uint8_t _pad:6;
+   /**
+    * Set by the state tracker for its own draws (PBO transfers), after which
+    * it restores the previous framebuffer: the app's render pass goes on.
+    */
+   bool internal:1;
+
+   uint8_t _pad:5;
 
    /** used for multiview */
    uint8_t viewmask;

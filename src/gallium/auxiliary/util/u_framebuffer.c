@@ -119,6 +119,7 @@ util_copy_framebuffer_state(struct pipe_framebuffer_state *dst,
       dst->nr_cbufs = src->nr_cbufs;
       dst->pls_enabled = src->pls_enabled;
       dst->downscale_cbufs = src->downscale_cbufs;
+      dst->internal = src->internal;
 
       dst->viewmask = src->viewmask;
       pipe_resource_reference(&dst->zsbuf.texture, src->zsbuf.texture);

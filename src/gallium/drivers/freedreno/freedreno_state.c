@@ -288,6 +288,25 @@ fd_set_framebuffer_state(struct pipe_context *pctx,
     */
    fd_context_switch_from(ctx);
 
+   /* From the EXT_multisampled_render_to_texture2 spec:
+    *
+    *    "If the multisampled buffer is a depth or stencil texture, then it is
+    *    discarded - equivalent to the application calling InvalidateFramebuffer
+    *    for this attachment.  If the multisample buffer is a depth/stencil
+    *    renderbuffer then it is not discarded."
+    *
+    * (Multisample renderbuffers have multisample storage.)  That is only at the
+    * end of the pass: the same zsbuf with other color buffers (glDrawBuffers)
+    * continues it, and so does returning from our own blits or st/mesa's PBO
+    * transfers.
+    */
+   struct pipe_resource *zs = cso->zsbuf.texture;
+   if (ctx->batch && zs && !ctx->blitter->running && !framebuffer->internal &&
+       cso->samples > MAX2(zs->nr_samples, 1) &&
+       (framebuffer->zsbuf.texture != zs ||
+        util_framebuffer_get_num_samples(framebuffer) != cso->samples))
+      ctx->batch->resolve &= ~(FD_BUFFER_DEPTH | FD_BUFFER_STENCIL);
+
    util_copy_framebuffer_state(cso, framebuffer);
 
    STATIC_ASSERT((4 * PIPE_MAX_COLOR_BUFS) == (8 * sizeof(ctx->all_mrt_channel_mask)));

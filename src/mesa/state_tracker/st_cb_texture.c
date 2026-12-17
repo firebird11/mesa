@@ -1811,6 +1811,7 @@ try_pbo_upload_common(struct gl_context *ctx,
       fb.height = height;
       fb.nr_cbufs = 1;
       fb.cbufs[0] = *surface;
+      fb.internal = true;
 
       cso_set_framebuffer(cso, &fb);
    }
@@ -2093,6 +2094,7 @@ try_pbo_download(struct st_context *st,
    fb.height = texture->height0;
    fb.layers = addr.depth;
    fb.samples = 1;
+   fb.internal = true;
    cso_set_framebuffer(cso, &fb);
 
    /* Any blend state would do. Set this just to prevent drivers having
