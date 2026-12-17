@@ -130,8 +130,23 @@ fd6_set_framebuffer_state(struct pipe_context *pctx,
                           const struct pipe_framebuffer_state *pfb)
    in_dt
 {
-   if (pfb->zsbuf.texture)
+   if (pfb->zsbuf.texture) {
+      struct fd_context *ctx = fd_context(pctx);
+      struct fd_resource *rsc = fd_resource(pfb->zsbuf.texture);
+
       validate_surface(pctx, &pfb->zsbuf);
+
+      /* ms-rtt: we store the depth via the rgba8 color alias */
+      if (ctx->screen->info->props.broken_msaa_z24s8_ubwc_quirk &&
+          rsc->layout.ubwc && rsc->b.b.nr_samples <= 1 &&
+          util_framebuffer_get_num_samples(pfb) > 1 &&
+          (rsc->b.b.format == PIPE_FORMAT_Z24_UNORM_S8_UINT ||
+           rsc->b.b.format == PIPE_FORMAT_Z24X8_UNORM)) {
+         perf_debug_ctx(ctx, "%" PRSC_FMT ": demoted to uncompressed due to ms-rtt",
+                        PRSC_ARGS(&rsc->b.b));
+         fd_resource_uncompress(ctx, rsc, false);
+      }
+   }
 
    for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
       if (!pfb->cbufs[i].texture)

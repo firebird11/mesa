@@ -1306,10 +1306,24 @@ resolve_tile_setup(struct fd_batch *batch, fd_cs &cs, uint32_t base,
    ncrb.add(GRAS_A2D_SRC_YMIN(CHIP, 0));
    ncrb.add(GRAS_A2D_SRC_YMAX(CHIP, height - 1));
 
+   bool is_zs = util_format_is_depth_or_stencil(psurf->format);
+   enum pipe_format format = psurf->format;
+
+   /* 2D blits can't write z24s8, copy it as rgba8.  See also turnip's
+    * blit_base_format() and blit_format_texture():
+    */
+   if (format == PIPE_FORMAT_Z24_UNORM_S8_UINT ||
+       format == PIPE_FORMAT_Z24X8_UNORM) {
+      bool ubwc = fd_resource_ubwc_enabled(fd_resource(psurf->texture),
+                                           psurf->level);
+      format = (CHIP >= A7XX || ubwc) ?
+         PIPE_FORMAT_Z24_UNORM_S8_UINT_AS_R8G8B8A8 : PIPE_FORMAT_R8G8B8A8_UNORM;
+   }
+
    /* Enable scissor bit, which will take into account the window scissor
     * which is set per-tile
     */
-   emit_blit_setup<CHIP>(ncrb, psurf->format, {
+   emit_blit_setup<CHIP>(ncrb, format, {
       .scissor_enable = true,
       .buffers = buffers,
    });
@@ -1317,11 +1331,13 @@ resolve_tile_setup(struct fd_batch *batch, fd_cs &cs, uint32_t base,
    /* We shouldn't be using GMEM in the layered rendering case: */
    assert(psurf->first_layer == psurf->last_layer);
 
-   emit_blit_dst(ncrb, psurf->texture, psurf->format, psurf->level,
+   emit_blit_dst(ncrb, psurf->texture, format, psurf->level,
                  psurf->first_layer);
 
-   enum a6xx_format sfmt = fd6_color_format(psurf->format, TILE6_LINEAR);
+   enum a6xx_format sfmt = fd6_color_format(format, TILE6_LINEAR);
    enum a3xx_msaa_samples samples = fd_msaa_samples(batch->framebuffer.samples);
+   if (CHIP < A7XX && sfmt == FMT6_Z24_UNORM_S8_UINT_AS_R8G8B8A8)
+      sfmt = FMT6_8_8_8_8_UNORM;
 
    ncrb.add(TPL1_A2D_SRC_TEXTURE_INFO(CHIP,
       .color_format = sfmt,
@@ -1329,7 +1345,7 @@ resolve_tile_setup(struct fd_batch *batch, fd_cs &cs, uint32_t base,
       .color_swap = WZYX,
       .srgb = util_format_is_srgb(psurf->format),
       .samples = samples,
-      .samples_average = samples > MSAA_ONE,
+      .samples_average = samples > MSAA_ONE && !is_zs,
       .unk20 = true,
       .unk22 = true,
    ));
@@ -1372,6 +1388,11 @@ fd6_resolve_tile(struct fd_batch *batch, fd_cs &cs, uint32_t base,
                  BITMASK_ENUM(fd_buffer_mask) buffers)
 {
    resolve_tile_setup<CHIP>(batch, cs, base, uv_base, psurf, buffers);
+
+   /* CP_BLIT does not see depth that is still in the CCU: */
+   if (util_format_is_depth_or_stencil(psurf->format))
+      fd6_emit_flushes<CHIP>(batch->ctx, cs,
+                             FD6_FLUSH_CCU_DEPTH | FD6_WAIT_FOR_IDLE);
 
    /* sync GMEM writes with CACHE. */
    fd6_cache_inv<CHIP>(batch->ctx, cs);
