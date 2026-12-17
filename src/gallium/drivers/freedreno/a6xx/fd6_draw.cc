@@ -23,6 +23,7 @@
 #include "fd6_draw.h"
 #include "fd6_emit.h"
 #include "fd6_program.h"
+#include "fd6_query.h"
 #include "fd6_resource.h"
 #include "fd6_screen.h"
 #include "fd6_vsc.h"
@@ -311,6 +312,7 @@ flush_streamout(struct fd_context *ctx, fd_cs &cs, struct fd6_emit *emit)
    for (unsigned i = 0; i < PIPE_MAX_SO_BUFFERS; i++) {
       if (emit->streamout_mask & (1 << i)) {
          enum fd_gpu_event evt = (enum fd_gpu_event)(FD_FLUSH_SO_0 + i);
+         fd6_cond_geometry_pass<CHIP>(cs, 2);
          fd6_event_write<CHIP>(ctx, cs, evt);
       }
    }

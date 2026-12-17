@@ -29,6 +29,7 @@
 #include "fd6_image.h"
 #include "fd6_pack.h"
 #include "fd6_program.h"
+#include "fd6_query.h"
 #include "fd6_rasterizer.h"
 #include "fd6_resource.h"
 #include "fd6_screen.h"
@@ -462,6 +463,7 @@ fd6_emit_streamout(fd_cs &cs, struct fd6_emit *emit) assert_dt
           * a7xx, while VPC_SO_BUFFER_OFFSET is bytes on both.  Seed each of
           * them in its own units.
           */
+         fd6_cond_geometry_pass<CHIP>(cs, 4);
          fd_pkt7(cs, CP_MEM_WRITE, 3)
             .add(A5XX_CP_MEM_WRITE_ADDR(offset_bo))
             .add(CHIP == A6XX ? target->base.buffer_offset >> 2

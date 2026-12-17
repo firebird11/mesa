@@ -546,6 +546,9 @@ pipeline_stats_pause(struct fd_acc_query *aq, struct fd_batch *batch)
    if (batch->pipeline_stats_queries_active[type])
       fd6_event_write<CHIP>(batch->ctx, cs, stats_counter_events[type].stop);
 
+   if (type == STATS_PRIMITIVE)
+      fd6_cond_geometry_pass<CHIP>(cs, 10);
+
    /* result += stop - start: */
    fd_pkt7(cs, CP_MEM_TO_MEM, 9)
       .add(CP_MEM_TO_MEM_0(
@@ -653,9 +656,12 @@ primitives_emitted_resume(struct fd_acc_query *aq,
    fd6_event_write<CHIP>(batch->ctx, cs, FD_WRITE_PRIMITIVE_COUNTS);
 }
 
+template <chip CHIP>
 static void
 accumultate_primitives_emitted(struct fd_acc_query *aq, fd_cs &cs, int idx)
 {
+   fd6_cond_geometry_pass<CHIP>(cs, 10);
+
    /* result += stop - start: */
    fd_pkt7(cs, CP_MEM_TO_MEM, 9)
       .add(CP_MEM_TO_MEM_0(.neg_c = true, ._double = true, .wait_cache_flush = true))
@@ -665,9 +671,12 @@ accumultate_primitives_emitted(struct fd_acc_query *aq, fd_cs &cs, int idx)
       .add(CP_MEM_TO_MEM_SRC_C(primitives_sample(aq, start[idx].emitted)));
 }
 
+template <chip CHIP>
 static void
 accumultate_primitives_generated(struct fd_acc_query *aq, fd_cs &cs, int idx)
 {
+   fd6_cond_geometry_pass<CHIP>(cs, 10);
+
    /* result += stop - start: */
    fd_pkt7(cs, CP_MEM_TO_MEM, 9)
       .add(CP_MEM_TO_MEM_0(.neg_c = true, ._double = true, .wait_cache_flush = true))
@@ -697,14 +706,14 @@ primitives_emitted_pause(struct fd_acc_query *aq,
    if (aq->provider->query_type == PIPE_QUERY_SO_OVERFLOW_ANY_PREDICATE) {
       /* Need results from all channels: */
       for (int i = 0; i < PIPE_MAX_SO_BUFFERS; i++) {
-         accumultate_primitives_emitted(aq, cs, i);
-         accumultate_primitives_generated(aq, cs, i);
+         accumultate_primitives_emitted<CHIP>(aq, cs, i);
+         accumultate_primitives_generated<CHIP>(aq, cs, i);
       }
    } else {
-      accumultate_primitives_emitted(aq, cs, aq->base.index);
+      accumultate_primitives_emitted<CHIP>(aq, cs, aq->base.index);
       /* Only need primitives generated counts for the overflow queries: */
       if (aq->provider->query_type == PIPE_QUERY_SO_OVERFLOW_PREDICATE)
-         accumultate_primitives_generated(aq, cs, aq->base.index);
+         accumultate_primitives_generated<CHIP>(aq, cs, aq->base.index);
    }
 }
 

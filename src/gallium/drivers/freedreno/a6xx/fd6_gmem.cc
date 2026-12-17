@@ -29,6 +29,7 @@
 #include "fd6_gmem.h"
 #include "fd6_pack.h"
 #include "fd6_program.h"
+#include "fd6_query.h"
 #include "fd6_resource.h"
 #include "fd6_zsa.h"
 
@@ -1349,15 +1350,15 @@ fd6_emit_tile_init(struct fd_batch *batch) assert_dt
 
    patch_fb_read_gmem<CHIP>(batch);
 
+   /* This is the binning pass, or else the first tile: */
+   fd6_set_geometry_pass<CHIP>(cs, true);
+
    if (CHIP >= A7XX) {
       fd7_emit_static_binning_regs<CHIP>(cs, true);
    }
 
    if (use_hw_binning(batch)) {
-      /* enable stream-out during binning pass: */
       with_crb (cs, 18) {
-         crb.add(VPC_SO_OVERRIDE(CHIP, false));
-
          set_bin_size<CHIP>(crb, gmem, {
                .render_mode = BINNING_PASS,
                .buffers_location = BUFFERS_IN_GMEM,
@@ -1367,11 +1368,9 @@ fd6_emit_tile_init(struct fd_batch *batch) assert_dt
 
       update_render_cntl<CHIP>(cs, screen, pfb, true);
       emit_binning_pass<CHIP>(cs, batch);
+      fd6_set_geometry_pass<CHIP>(cs, false);
 
       with_crb (cs, 18) {
-         /* and disable stream-out for draw pass: */
-         crb.add(VPC_SO_OVERRIDE(CHIP, true));
-
          /*
           * NOTE: even if we detect VSC overflow and disable use of
           * visibility stream in draw pass, it is still safe to execute
@@ -1404,9 +1403,6 @@ fd6_emit_tile_init(struct fd_batch *batch) assert_dt
          ));
    } else {
       with_crb (cs, 18) {
-         /* no binning pass, so enable stream-out for draw pass: */
-         crb.add(VPC_SO_OVERRIDE(CHIP, false));
-
          set_bin_size<CHIP>(crb, gmem, {
                .render_mode = RENDERING_PASS,
                .force_lrz_write_dis = !screen->info->props.has_lrz_feedback,
@@ -1497,8 +1493,6 @@ fd6_emit_tile_prep(struct fd_batch *batch, const struct fd_tile *tile)
          .add(0x0);
 
       with_crb (cs, 18) {
-         crb.add(VPC_SO_OVERRIDE(CHIP, true));
-
          /*
          * NOTE: even if we detect VSC overflow and disable use of
          * visibility stream in draw pass, it is still safe to execute
@@ -1520,10 +1514,6 @@ fd6_emit_tile_prep(struct fd_batch *batch, const struct fd_tile *tile)
    } else {
       fd_pkt7(cs, CP_SET_VISIBILITY_OVERRIDE, 1)
          .add(0x1);
-
-      /* no binning pass, so enable stream-out for draw pass:: */
-      fd_pkt4(cs, 1)
-         .add(VPC_SO_OVERRIDE(CHIP, false));
    }
 
    with_crb (cs, 22) {
@@ -2216,6 +2206,8 @@ fd6_emit_tile_gmem2mem(struct fd_batch *batch, const struct fd_tile *tile)
 {
    fd_cs cs(batch->gmem);
 
+   fd6_set_geometry_pass<CHIP>(cs, false);
+
    if (use_hw_binning(batch)) {
       fd6_set_render_mode<CHIP>(cs, {.mode = RM6_BIN_END_OF_DRAWS, .uses_gmem = true});
    }
@@ -2371,6 +2363,7 @@ fd6_emit_sysmem_prep(struct fd_batch *batch) assert_dt
    fd6_emit_restore<CHIP>(cs, batch);
    emit_preamble(batch->ctx, cs, true);
    fd6_event_write<CHIP>(batch->ctx, cs, FD_LRZ_FLUSH);
+   fd6_set_geometry_pass<CHIP>(cs, true);
 
    if (batch->prologue) {
       if (!batch->nondraw) {
@@ -2430,9 +2423,6 @@ fd6_emit_sysmem_prep(struct fd_batch *batch) assert_dt
          ));
          crb.add(GRAS_LRZ_CB_CNTL(CHIP, 0x0));
       }
-
-      /* enable stream-out, with sysmem there is only one pass: */
-      crb.add(VPC_SO_OVERRIDE(CHIP, false));
    }
 
    fd6_set_render_mode<CHIP>(cs, {RM6_DIRECT_RENDER});
