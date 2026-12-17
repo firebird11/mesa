@@ -38,6 +38,7 @@ enum ANativeWindowQuery {
    ANATIVEWINDOW_QUERY_MIN_UNDEQUEUED_BUFFERS = 3,
    ANATIVEWINDOW_QUERY_DEFAULT_WIDTH = 6,
    ANATIVEWINDOW_QUERY_DEFAULT_HEIGHT = 7,
+   ANATIVEWINDOW_QUERY_TRANSFORM_HINT = 8,
 };
 
 static inline void
@@ -88,6 +89,20 @@ ANativeWindow_setUsage(struct ANativeWindow *window, uint64_t usage)
 }
 
 static inline int
+ANativeWindow_setBuffersDimensions(struct ANativeWindow *window, uint32_t w,
+                                   uint32_t h)
+{
+   return native_window_set_buffers_dimensions(window, w, h);
+}
+
+static inline int32_t
+ANativeWindow_setBuffersTransform(struct ANativeWindow *window,
+                                  int32_t transform)
+{
+   return native_window_set_buffers_transform(window, transform);
+}
+
+static inline int
 ANativeWindow_setSharedBufferMode(struct ANativeWindow *window,
                                   bool sharedBufferMode)
 {
@@ -108,6 +123,7 @@ ANativeWindow_query(const struct ANativeWindow *window,
    case ANATIVEWINDOW_QUERY_MIN_UNDEQUEUED_BUFFERS:
    case ANATIVEWINDOW_QUERY_DEFAULT_WIDTH:
    case ANATIVEWINDOW_QUERY_DEFAULT_HEIGHT:
+   case ANATIVEWINDOW_QUERY_TRANSFORM_HINT:
       break;
    default:
       return -EINVAL;

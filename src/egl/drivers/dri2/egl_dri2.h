@@ -290,6 +290,7 @@ struct dri2_egl_display {
    /* gralloc vendor usage bit for front rendering */
    uint64_t front_rendering_usage;
    bool has_native_fence_fd;
+   bool has_blit_rotate;
    bool pure_swrast;
 #endif
 };
@@ -383,6 +384,10 @@ struct dri2_egl_surface {
    /* buffer flagged single-buffer in gralloc metadata (shared buffer mode),
     * referenced (API 26+) until the flag is cleared */
    struct ANativeWindowBuffer *single_buffer;
+   /* HAL_TRANSFORM_ROT_90/270 while window buffers are rotated to match the
+    * display: GL draws to rotate_image, swap copies it to the buffer. */
+   int prerotate;
+   struct dri_image *rotate_image;
 #endif
 
    /* surfaceless and device */
@@ -580,20 +585,20 @@ dri2_teardown_device(struct dri2_egl_display *dri2_dpy)
 { /* noop */
 }
 
-
 #ifdef HAVE_ANDROID_PLATFORM
-/* The flush at swap still resolves MSAA.  The fence has to cover that, or the
- * consumer reads the buffer too early. */
+/* The flush at swap still resolves MSAA, and droid_swap_buffers() then rotates.
+ * The fence has to cover both, or the consumer reads the buffer too early. */
 static inline bool
 droid_fence_after_flush(const struct dri2_egl_surface *dri2_surf)
 {
-   return dri2_surf->base.Config->Samples > 1;
+   return dri2_surf->prerotate || dri2_surf->base.Config->Samples > 1;
 }
 #endif
 
 void
 dri2_surf_update_fence_fd(_EGLContext *ctx, _EGLDisplay *disp,
                           _EGLSurface *surf);
+
 void
 dri2_flush_drawable_for_swapbuffers_flags(
    _EGLDisplay *disp, _EGLSurface *draw,

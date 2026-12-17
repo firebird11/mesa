@@ -54,6 +54,7 @@
 #include "platform_android.h"
 #include "platform_android_airgap.h"
 #include "dri_util.h"
+#include "dri_screen.h"
 
 static struct dri_image *
 droid_create_image_from_buffer_info(
@@ -204,10 +205,66 @@ droid_clear_single_buffer(struct dri2_egl_surface *dri2_surf)
 }
 #endif
 
+static void
+droid_destroy_rotate_image(struct dri2_egl_surface *dri2_surf)
+{
+   if (dri2_surf->rotate_image)
+      dri2_destroy_image(dri2_surf->rotate_image);
+   dri2_surf->rotate_image = NULL;
+}
+
+/* Have the next buffer allocated in the display's orientation if the window is
+ * shown rotated by 90 or 270 degrees. The display hardware often can't rotate
+ * a linear buffer, and SurfaceFlinger would then redraw every frame on the GPU.
+ * See ANATIVEWINDOW_QUERY_TRANSFORM_HINT in vndk/window.h.
+ */
+static void
+droid_update_prerotate(struct dri2_egl_surface *dri2_surf)
+{
+   struct dri2_egl_display *dri2_dpy =
+      dri2_egl_display(dri2_surf->base.Resource.Display);
+   const struct dri2_egl_config *conf = dri2_egl_config(dri2_surf->base.Config);
+   int hint = 0, w = 0, h = 0;
+
+   if (dri2_dpy->has_blit_rotate && !dri2_surf->base.ProtectedContent &&
+       dri2_surf->base.ActiveRenderBuffer != EGL_SINGLE_BUFFER &&
+       dri2_surf->base.RequestedRenderBuffer != EGL_SINGLE_BUFFER &&
+       conf->base.NativeVisualID != HAL_PIXEL_FORMAT_RGBA_FP16 &&
+       ANativeWindow_query(dri2_surf->window,
+                           ANATIVEWINDOW_QUERY_TRANSFORM_HINT, &hint))
+      hint = 0;
+
+   if ((hint != HAL_TRANSFORM_ROT_90 && hint != HAL_TRANSFORM_ROT_270) ||
+       ANativeWindow_query(dri2_surf->window,
+                           ANATIVEWINDOW_QUERY_DEFAULT_WIDTH, &w) ||
+       ANativeWindow_query(dri2_surf->window,
+                           ANATIVEWINDOW_QUERY_DEFAULT_HEIGHT, &h))
+      hint = w = h = 0;
+
+   /* leave a transform set by the app alone until we have replaced it */
+   if (!hint && !dri2_surf->prerotate)
+      return;
+
+   /* 0x0 and no transform: back to the window's own size and orientation */
+   if (ANativeWindow_setBuffersDimensions(dri2_surf->window, h, w) ||
+       ANativeWindow_setBuffersTransform(
+          dri2_surf->window, hint ? hint ^ HAL_TRANSFORM_ROT_180 : 0)) {
+      _eglLog(_EGL_WARNING, "could not set the window's rotation");
+      ANativeWindow_setBuffersDimensions(dri2_surf->window, 0, 0);
+      hint = 0;
+   }
+
+   dri2_surf->prerotate = hint;
+   if (!hint)
+      droid_destroy_rotate_image(dri2_surf);
+}
+
 static EGLBoolean
 droid_window_dequeue_buffer(struct dri2_egl_surface *dri2_surf)
 {
    int fence_fd;
+
+   droid_update_prerotate(dri2_surf);
 
    if (ANativeWindow_dequeueBuffer(dri2_surf->window, &dri2_surf->buffer,
                                    &fence_fd))
@@ -530,6 +587,8 @@ droid_destroy_surface(_EGLDisplay *disp, _EGLSurface *surf)
          droid_drop_cached_image(dri2_surf, i);
    }
 
+   droid_destroy_rotate_image(dri2_surf);
+
    if (dri2_surf->dri_image_front) {
       _eglLog(_EGL_DEBUG, "%s : %d : destroy dri_image_front", __func__,
               __LINE__);
@@ -576,9 +635,11 @@ update_buffers(struct dri2_egl_surface *dri2_surf)
       return -1;
    }
 
-   /* free outdated buffers and update the surface size */
-   if (dri2_surf->base.Width != dri2_surf->buffer->width ||
-       dri2_surf->base.Height != dri2_surf->buffer->height) {
+   /* update the surface size, which is the size before rotation */
+   if (dri2_surf->prerotate) {
+      dri2_surf->base.Width = dri2_surf->buffer->height;
+      dri2_surf->base.Height = dri2_surf->buffer->width;
+   } else {
       dri2_surf->base.Width = dri2_surf->buffer->width;
       dri2_surf->base.Height = dri2_surf->buffer->height;
    }
@@ -673,6 +734,34 @@ get_back_bo(struct dri2_egl_surface *dri2_surf)
    return 0;
 }
 
+/* The image GL draws to while the window's buffers are rotated. */
+static int
+get_rotate_image(struct dri2_egl_surface *dri2_surf)
+{
+   struct dri2_egl_display *dri2_dpy =
+      dri2_egl_display(dri2_surf->base.Resource.Display);
+   const struct dri_image *back = dri2_surf->dri_image_back;
+   int width, height;
+
+   if (dri2_surf->rotate_image) {
+      dri2_query_image(dri2_surf->rotate_image, __DRI_IMAGE_ATTRIB_WIDTH, &width);
+      dri2_query_image(dri2_surf->rotate_image, __DRI_IMAGE_ATTRIB_HEIGHT, &height);
+      if (width == dri2_surf->base.Width && height == dri2_surf->base.Height)
+         return 0;
+      droid_destroy_rotate_image(dri2_surf);
+   }
+
+   dri2_surf->rotate_image = dri_create_image(
+      dri2_dpy->dri_screen_render_gpu, dri2_surf->base.Width,
+      dri2_surf->base.Height, back->dri_format, NULL, 0, 0, NULL);
+   if (!dri2_surf->rotate_image) {
+      _eglLog(_EGL_WARNING, "rotate_image allocation failed");
+      return -1;
+   }
+
+   return 0;
+}
+
 /* Some drivers will pass multiple bits in buffer_mask.
  * For such case, will go through all the bits, and
  * will not return error when unsupported buffer is requested, only
@@ -722,7 +811,11 @@ droid_image_get_buffers(struct dri_drawable *driDrawable, unsigned int format,
          return 0;
 
       if (dri2_surf->dri_image_back) {
-         images->back = dri2_surf->dri_image_back;
+         if (dri2_surf->prerotate && get_rotate_image(dri2_surf) < 0)
+            return 0;
+
+         images->back = dri2_surf->prerotate ? dri2_surf->rotate_image
+                                             : dri2_surf->dri_image_back;
          images->image_mask |= __DRI_IMAGE_BUFFER_BACK;
       }
    }
@@ -740,7 +833,37 @@ droid_query_buffer_age(_EGLDisplay *disp, _EGLSurface *surface)
       return -1;
    }
 
-   return dri2_surf->back ? dri2_surf->back->age : 0;
+   /* Rotated windows are drawn in rotate_image, not in the buffer whose age is
+    * known here.
+    */
+   return dri2_surf->back && !dri2_surf->prerotate ? dri2_surf->back->age : 0;
+}
+
+/* The window keeps showing and drawing to this frame's buffer after a switch to
+ * a single buffer, so it can't be a rotated one: put the frame in another buffer.
+ */
+static bool
+droid_swap_unrotated(struct dri2_egl_surface *dri2_surf,
+                     struct dri_context *dri_ctx)
+{
+   struct dri_image *image = dri2_surf->rotate_image;
+   bool ok = false;
+
+   dri2_surf->rotate_image = NULL;
+   droid_window_cancel_buffer(dri2_surf);
+   dri2_surf->back = NULL;
+   droid_release_back_image(dri2_surf);
+
+   if (update_buffers(dri2_surf) == 0 && get_back_bo(dri2_surf) == 0) {
+      dri2_blit_image(dri_ctx, dri2_surf->dri_image_back, image, 0, 0,
+                      dri2_surf->buffer->width, dri2_surf->buffer->height, 0, 0,
+                      dri2_surf->base.Width, dri2_surf->base.Height, 0,
+                      dri2_surf->enable_out_fence ? 0 : __BLIT_FLAG_FLUSH);
+      ok = true;
+   }
+
+   dri2_destroy_image(image);
+   return ok;
 }
 
 /* The damage regions are unused; the Android EGL framework already takes
@@ -779,7 +902,27 @@ droid_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw,
    dri2_flush_drawable_for_swapbuffers_flags(disp, draw,
                                              __DRI2_NOTHROTTLE_SWAPBUFFER);
 
-   if (droid_fence_after_flush(dri2_surf))
+   bool fence_after_flush = droid_fence_after_flush(dri2_surf);
+
+   if (!dri2_surf->prerotate || !dri2_surf->dri_image_back ||
+       !dri2_surf->rotate_image) {
+      /* GL drew to the window's buffer, or not at all */
+   } else if (has_mutable_rb &&
+              draw->RequestedRenderBuffer == EGL_SINGLE_BUFFER) {
+      if (!droid_swap_unrotated(
+             dri2_surf,
+             dri2_egl_context(_eglGetCurrentContext())->dri_context))
+         return _eglError(EGL_BAD_ALLOC, "eglSwapBuffers");
+   } else {
+      dri2_blit_image(dri2_egl_context(_eglGetCurrentContext())->dri_context,
+                      dri2_surf->dri_image_back, dri2_surf->rotate_image, 0, 0,
+                      dri2_surf->buffer->width, dri2_surf->buffer->height, 0, 0,
+                      dri2_surf->base.Width, dri2_surf->base.Height,
+                      dri2_surf->prerotate == HAL_TRANSFORM_ROT_90 ? 1 : 3,
+                      dri2_surf->enable_out_fence ? 0 : __BLIT_FLAG_FLUSH);
+   }
+
+   if (fence_after_flush)
       dri2_surf_update_fence_fd(_eglGetCurrentContext(), disp, draw);
 
    if (dri2_dpy->pure_swrast) {

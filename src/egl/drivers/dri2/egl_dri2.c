@@ -648,6 +648,7 @@ dri2_setup_screen(_EGLDisplay *disp)
 #endif
 #ifdef HAVE_ANDROID_PLATFORM
    dri2_dpy->has_native_fence_fd = pscreen->caps.native_fence_fd;
+   dri2_dpy->has_blit_rotate = pscreen->caps.blit_rotate;
 #endif
    dri2_dpy->has_compression_modifiers = pscreen->query_compression_rates &&
                                          (pscreen->query_compression_modifiers || dri2_dpy->kopper);
