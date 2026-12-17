@@ -294,7 +294,8 @@ kgsl_pipe_timestamp_sync(struct kgsl_pipe *kgsl_pipe, uint64_t *value)
             goto out;
         }
         kgsl_pipe->sync_ctx_id = req.drawctxt_id;
-        kgsl_pipe->sync_bo = fd_bo_new(dev, 4096, FD_BO_CACHED_COHERENT, "kgsl-ts");
+        /* NOSYNC keeps it out of the BO cache: the pipe can be destroyed with the cache lock held */
+        kgsl_pipe->sync_bo = fd_bo_new(dev, 4096, FD_BO_CACHED_COHERENT | _FD_BO_NOSYNC, "kgsl-ts");
         if (!kgsl_pipe->sync_bo || !fd_bo_map(kgsl_pipe->sync_bo)) {
             struct kgsl_drawctxt_destroy destroy = { .drawctxt_id = req.drawctxt_id };
             kgsl_pipe_safe_ioctl(dev->fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &destroy);
