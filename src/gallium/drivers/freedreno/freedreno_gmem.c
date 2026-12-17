@@ -837,10 +837,10 @@ fd_gmem_render_tiles(struct fd_batch *batch)
       }
    }
 
-   /* Tessellation doesn't seem to support tiled rendering so fall back to
-    * bypass.
+   /* Tessellation doesn't support hw binning, so use bypass.  Except for ms-rtt,
+    * which needs GMEM: that renders all geometry in each tile.
     */
-   if (batch->tessellation) {
+   if (batch->tessellation && !fd_framebuffer_is_msrtt(pfb)) {
       assert(ctx->emit_sysmem_prep);
       sysmem = true;
    }

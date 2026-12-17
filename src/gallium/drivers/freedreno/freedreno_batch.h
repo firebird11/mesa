@@ -428,6 +428,20 @@ fd_batch_finish_queries(struct fd_batch *batch) assert_dt
    ctx->query_update_batch(batch, true);
 }
 
+/* EXT_multisampled_render_to_texture, i.e. more samples than the textures have.
+ * We don't have a multisampled buffer for it outside of GMEM, so this can't use
+ * bypass.
+ */
+static inline bool
+fd_framebuffer_is_msrtt(const struct pipe_framebuffer_state *pfb)
+{
+   for (unsigned i = 0; i < pfb->nr_cbufs; i++)
+      if (pfb->cbufs[i].texture && pfb->cbufs[i].nr_samples)
+         return true;
+
+   return pfb->zsbuf.texture && pfb->zsbuf.nr_samples;
+}
+
 static inline void
 fd_reset_wfi(struct fd_batch *batch)
 {

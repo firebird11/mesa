@@ -459,6 +459,9 @@ use_hw_binning(struct fd_batch *batch)
    if ((gmem->maxpw * gmem->maxph) > 32)
       return false;
 
+   if (batch->tessellation)
+      return false;
+
    return fd_binning_enabled && ((gmem->nbins_x * gmem->nbins_y) >= 2) &&
           (batch->num_draws > 0);
 }
