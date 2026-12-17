@@ -219,6 +219,16 @@ fd_autotune_use_bypass(struct fd_autotune *at, struct fd_batch *batch)
       if (avg_samples < 500.0f)
          return true;
 
+      /* Depth-only (shadow maps) with many vertices for what ends up on
+       * screen: the binning pass and the extra vertex work per bin cost more
+       * than tiling saves.  On a640 a vertex costs about 4x what a sample
+       * saves.  Not for color passes, those need the LRZ from binning to skip
+       * the FS of hidden samples.
+       */
+      if (!pfb->nr_cbufs && pfb->zsbuf.texture &&
+          4.0f * batch->num_vertices > avg_samples)
+         return true;
+
       /* Cost-per-sample is an estimate for the average number of reads+
        * writes for a given passed sample.
        */

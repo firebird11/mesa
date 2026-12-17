@@ -509,6 +509,10 @@ draw_vbos(struct fd_context *ctx, const struct pipe_draw_info *info,
          draw_emit_indirect<DRAW>(cs, &draw0, info, indirect, index_offset, dst_offset_dp);
       }
    } else {
+      /* for autotune: */
+      for (unsigned i = 0; i < num_draws; i++)
+         ctx->batch->num_vertices += draws[i].count * info->instance_count;
+
       draw_emit<DRAW>(cs, &draw0, info, &draws[0], index_offset);
 
       if (unlikely(num_draws > 1)) {
