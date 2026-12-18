@@ -193,6 +193,7 @@ create_initial_variants(struct ir3_shader_state *hwcso,
       }
    }
 
+   ir3_shader_pack_nir(shader);
    shader->initial_variants_done = true;
 }
 

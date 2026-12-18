@@ -18,6 +18,8 @@
 #include "ir3_compiler.h"
 #include "ir3_nir.h"
 #include "ir3_parser.h"
+
+#include "compiler/nir/nir_serialize.h"
 #include "ir3_shader.h"
 
 #include "nir/nir.h"
@@ -629,9 +631,96 @@ needs_binning_variant(struct ir3_shader_variant *v)
    return false;
 }
 
+/* A NIR shader kept for later variants is ~150 KB for a game shader (its
+ * serialized form a fraction of that), so a GL game's shader preload of a few
+ * thousand programs ran the device out of memory.  Between compiles, keep
+ * only the shader_info in shader->nir.  The nir_shader object itself stays,
+ * since other threads read shader->nir->info without the variants lock.
+ */
+/* nir_shader_replace() frees the old contents before copying the new struct
+ * in, so the strings in info, which other threads may read, are owned by the
+ * ir3_shader instead.  The rest of info is rewritten with the same values.
+ */
+static void
+own_info_strings(struct ir3_shader *shader, shader_info *info)
+{
+   if (!shader->info_owned) {
+      shader->info_owned = true;
+      shader->info_name = ralloc_strdup(shader, info->name);
+      shader->info_label = ralloc_strdup(shader, info->label);
+      shader->info_spec = ralloc_strdup(shader, info->spec);
+   }
+   info->name = shader->info_name;
+   info->label = shader->info_label;
+   info->spec = shader->info_spec;
+}
+
+static void
+pack_nir(struct ir3_shader *shader)
+{
+   nir_shader *nir = shader->nir;
+
+   if (!shader->pack_nir || shader->nir_is_stub)
+      return;
+
+   own_info_strings(shader, &nir->info);
+
+   if (!shader->nir_packed ||
+       shader->nir_packed_finalized != shader->nir_finalized) {
+      struct blob blob;
+      blob_init(&blob);
+      nir_serialize(&blob, nir, false);
+      if (blob.out_of_memory) {
+         blob_finish(&blob);
+         return;
+      }
+      free(shader->nir_packed);
+      blob_finish_get_buffer(&blob, &shader->nir_packed,
+                             &shader->nir_packed_size);
+      shader->nir_packed_finalized = shader->nir_finalized;
+   }
+
+   nir_shader *stub = nir_shader_create(NULL, nir->info.stage, nir->options);
+   stub->info = nir->info;
+   nir_shader_replace(nir, stub);
+   shader->nir_is_stub = true;
+}
+
+static bool
+unpack_nir(struct ir3_shader *shader)
+{
+   if (!shader->nir_is_stub)
+      return true;
+
+   struct blob_reader reader;
+   blob_reader_init(&reader, shader->nir_packed, shader->nir_packed_size);
+   nir_shader *nir = nir_deserialize(NULL, shader->nir->options, &reader);
+   if (!nir)
+      return false;
+
+   own_info_strings(shader, &nir->info);
+   nir_shader_replace(shader->nir, nir);
+   shader->nir_is_stub = false;
+   return true;
+}
+
+static struct ir3_shader_variant *
+create_variant_nir(struct ir3_shader *shader, const struct ir3_shader_key *key,
+                   bool write_disasm, void *mem_ctx);
+
 static struct ir3_shader_variant *
 create_variant(struct ir3_shader *shader, const struct ir3_shader_key *key,
                bool write_disasm, void *mem_ctx)
+{
+   struct ir3_shader_variant *v =
+      create_variant_nir(shader, key, write_disasm, mem_ctx);
+   pack_nir(shader);
+   return v;
+}
+
+static struct ir3_shader_variant *
+create_variant_nir(struct ir3_shader *shader, const struct ir3_shader_key *key,
+                   bool write_disasm, void *mem_ctx)
 {
    struct ir3_shader_variant *v = alloc_variant(shader, key, NULL, mem_ctx);
 
@@ -649,6 +738,9 @@ create_variant(struct ir3_shader *shader, const struct ir3_shader_key *key,
 
    if (ir3_disk_cache_retrieve(shader, v))
       return v;
+
+   if (!unpack_nir(shader))
+      goto fail;
 
    if (!shader->nir_finalized) {
       ir3_nir_post_finalize(shader);
@@ -773,6 +865,15 @@ ir3_shader_get_variant(struct ir3_shader *shader, const struct ir3_shader_key *k
    return v;
 }
 
+void
+ir3_shader_pack_nir(struct ir3_shader *shader)
+{
+   mtx_lock(&shader->variants_lock);
+   shader->pack_nir = true;
+   pack_nir(shader);
+   mtx_unlock(&shader->variants_lock);
+}
+
 struct ir3_shader *
 ir3_shader_passthrough_tcs(struct ir3_shader *vs, unsigned patch_vertices)
 {
@@ -830,6 +931,7 @@ ir3_shader_destroy(struct ir3_shader *shader)
       }
    }
    ralloc_free(shader->nir);
+   free(shader->nir_packed);
    mtx_destroy(&shader->variants_lock);
    ralloc_free(shader);
 }

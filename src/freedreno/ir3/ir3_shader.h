@@ -1079,6 +1079,15 @@ struct ir3_shader {
 
    bool nir_finalized;
    struct nir_shader *nir;
+
+   /* After ir3_shader_pack_nir(), nir holds only the shader_info between
+    * compiles and the whole shader is kept here, serialized.
+    */
+   void *nir_packed;
+   size_t nir_packed_size;
+   bool nir_packed_finalized;
+   bool pack_nir, nir_is_stub, info_owned;
+   const char *info_name, *info_label, *info_spec;
    struct ir3_stream_output_info stream_output;
 
    /* per shader stage specific info: */
@@ -1263,6 +1272,7 @@ uint32_t ir3_trim_constlen(const struct ir3_shader_variant **variants,
 struct ir3_shader *
 ir3_shader_passthrough_tcs(struct ir3_shader *vs, unsigned patch_vertices);
 void ir3_shader_destroy(struct ir3_shader *shader);
+void ir3_shader_pack_nir(struct ir3_shader *shader);
 void ir3_shader_disasm(struct ir3_shader_variant *so, uint32_t *bin, FILE *out);
 void ir3_shader_disasm_options(struct ir3_shader_variant *so, uint32_t *bin,
                                struct ir3_disasm_options *options);
