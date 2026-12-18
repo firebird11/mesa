@@ -185,6 +185,29 @@ kgsl_bo_map(struct fd_bo *bo)
     return bo->map;
 }
 
+/* FD_BO_NOMAP buffers (shader code) are only written once.  Unmap them again:
+ * a mapping per shader variant runs a game's shader preload into
+ * vm.max_map_count.
+ */
+static void
+kgsl_bo_upload(struct fd_bo *bo, void *src, unsigned off, unsigned len)
+{
+    bool was_mapped = bo->map;
+    uint8_t *map = kgsl_bo_map(bo);
+
+    if (!map)
+        return;
+
+    memcpy(map + off, src, len);
+
+    if (!was_mapped && (bo->alloc_flags & FD_BO_NOMAP)) {
+        if (bo->alloc_flags & FD_BO_CACHED)
+            kgsl_bo_cpu_sync(bo, off, len, true);
+        os_munmap(bo->map, bo->size);
+        bo->map = NULL;
+    }
+}
+
 static int kgsl_bo_dmabuf(struct fd_bo *bo) {
     struct kgsl_bo *kgsl_bo = to_kgsl_bo(bo);
     if (kgsl_bo->bo_type != KGSL_BO_IMPORT)
@@ -197,6 +220,7 @@ static const struct fd_bo_funcs bo_funcs = {
     .set_name = kgsl_bo_set_name,
     .offset = kgsl_bo_offset,
     .map = kgsl_bo_map,
+    .upload = kgsl_bo_upload,
     .madvise = kgsl_bo_madvise,
     .cpu_prep = kgsl_bo_cpu_prep,
     .cpu_sync = kgsl_bo_cpu_sync,
