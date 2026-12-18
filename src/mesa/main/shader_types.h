@@ -203,6 +203,12 @@ struct gl_shader
    struct nir_shader *nir;
    struct ir_exec_list *ir;
 
+   /* nir was dropped after a link and the shader is compiled again for the
+    * next one (see link_program()).  nir_users counts links in progress.
+    */
+   bool nir_dropped;
+   unsigned nir_users;
+
    /**
     * Whether early fragment tests are enabled as defined by
     * ARB_shader_image_load_store.

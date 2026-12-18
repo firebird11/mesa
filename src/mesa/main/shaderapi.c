@@ -57,6 +57,7 @@
 #include "program/prog_print.h"
 #include "program/prog_parameter.h"
 #include "util/ralloc.h"
+#include "util/simple_mtx.h"
 #include "util/hash_table.h"
 #include "util/crc32.h"
 #include "util/os_file.h"
@@ -1370,6 +1371,41 @@ capture_shader_program(struct gl_context *ctx,
 #endif
 }
 
+/* A compiled shader object keeps its NIR for later links: ~150 KB for a game
+ * shader, and games keep thousands of shader objects alive, so a GL shader
+ * preload ran the device out of memory.  Drop it after a link and compile the
+ * shader again if it is linked again.  COMPILE_SKIPPED is the state the shader
+ * cache uses for a shader without NIR: glShaderSource then keeps the compiled
+ * source as FallbackSource, which a forced recompile uses.  (Serializing the
+ * NIR is not enough: nir_serialize drops fields the GLSL linker needs, such
+ * as max_ifc_array_access.)  The lock and nir_users cover shader objects
+ * linked by two shared contexts at once.
+ */
+static simple_mtx_t shader_nir_drop_mtx = SIMPLE_MTX_INITIALIZER;
+
+static void
+restore_shader_nir(struct gl_context *ctx, struct gl_shader *sh)
+{
+   simple_mtx_lock(&shader_nir_drop_mtx);
+   if (sh->nir_users++ == 0 && sh->nir_dropped)
+      _mesa_glsl_compile_shader(ctx, sh, NULL, false, false, true);
+   simple_mtx_unlock(&shader_nir_drop_mtx);
+}
+
+static void
+drop_shader_nir(struct gl_shader *sh)
+{
+   simple_mtx_lock(&shader_nir_drop_mtx);
+   if (--sh->nir_users == 0 && sh->nir && !sh->spirv_data &&
+       sh->CompileStatus == COMPILE_SUCCESS) {
+      ralloc_free(sh->nir);
+      sh->nir = NULL;
+      sh->CompileStatus = COMPILE_SKIPPED;
+      sh->nir_dropped = true;
+   }
+   simple_mtx_unlock(&shader_nir_drop_mtx);
+}
+
 /**
  * Link a program's shaders.
  */
@@ -1409,7 +1445,11 @@ link_program(struct gl_context *ctx, struct gl_shader_program *shProg,
    ensure_builtin_types(ctx);
 
    FLUSH_VERTICES(ctx, 0, 0);
+   for (unsigned i = 0; i < shProg->NumShaders; i++)
+      restore_shader_nir(ctx, shProg->Shaders[i]);
    st_link_shader(ctx, shProg);
+   for (unsigned i = 0; i < shProg->NumShaders; i++)
+      drop_shader_nir(shProg->Shaders[i]);
 
    /* From section 7.3 (Program Objects) of the OpenGL 4.5 spec:
     *
