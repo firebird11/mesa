@@ -1773,12 +1773,12 @@ tu6_emit_tile_select(struct tu_cmd_buffer *cmd,
    const struct tu_vsc_config *vsc = tu_vsc_config(cmd, tiling);
    bool hw_binning = use_hw_binning(cmd);
 
-   /* Without a binning pass, RM6_BIN_RENDER_START leaves the CP in a state
-    * where the first IB2 of the next binning pass can spin in the SQE firmware
-    * for ~150M cycles if the GPU goes into IFPC in between (seen on a640).
+   /* RM6_BIN_DIRECT here corrupts GMEM passes without binning on a640
+    * (SurfaceFlinger's blur shows stale or red tiles), so always use
+    * RM6_BIN_RENDER_START.
     */
    tu_set_render_mode<CHIP>(cs, {
-      .mode = CHIP == A6XX && !hw_binning ? RM6_BIN_DIRECT : RM6_BIN_RENDER_START,
+      .mode = RM6_BIN_RENDER_START,
       .uses_gmem = true,
    });
 
