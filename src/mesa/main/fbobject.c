@@ -5753,6 +5753,10 @@ do_discard_framebuffer(struct gl_context *ctx, struct gl_framebuffer *fb,
 
    prsc = att->Renderbuffer->texture;
 
+   /* a window has no texture until its first buffer is dequeued */
+   if (!prsc)
+      return;
+
    /* using invalidate_resource will only work for simple 2D resources */
    if (prsc->depth0 != 1 || prsc->array_size != 1 || prsc->last_level != 0)
       return;
