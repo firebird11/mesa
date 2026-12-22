@@ -42,6 +42,7 @@
 #include "api_exec_decl.h"
 
 #include "state_tracker/st_cb_clear.h"
+#include "util/format/u_format.h"
 
 void GLAPIENTRY
 _mesa_ClearIndex( GLfloat c )
@@ -122,9 +123,15 @@ color_buffer_writes_enabled(const struct gl_context *ctx, unsigned idx)
    GLuint c;
 
    if (rb) {
+      /* GL_EXT_YUV_target: a YUV color buffer is cleared with (Y, U, V) in
+       * the first three components, though the format has no RGB bits.
+       */
+      const bool yuv = util_format_is_yuv((enum pipe_format)rb->Format);
+
       for (c = 0; c < 4; c++) {
          if (GET_COLORMASK_BIT(ctx->Color.ColorMask, idx, c) &&
-             _mesa_format_has_color_component(rb->Format, c)) {
+             ((yuv && c < 3) ||
+              _mesa_format_has_color_component(rb->Format, c))) {
             return true;
          }
       }
