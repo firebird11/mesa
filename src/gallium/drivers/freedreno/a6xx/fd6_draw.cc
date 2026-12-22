@@ -261,6 +261,8 @@ get_program_state(struct fd_context *ctx, const struct pipe_draw_info *info)
    key.key.ucp_enables = ctx->rasterizer->clip_plane_enable;
    key.key.msaa = (ctx->framebuffer.samples > 1);
    key.key.rasterflat = ctx->rasterizer->flatshade;
+   key.key.yuv_vu = ctx->framebuffer.nr_cbufs > 0 &&
+                    ctx->framebuffer.cbufs[0].format == PIPE_FORMAT_NV21;
 
    if (unlikely(ctx->screen->driconf.dual_color_blend_by_location)) {
       struct fd6_blend_stateobj *blend = fd6_blend_stateobj(ctx->blend);

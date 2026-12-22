@@ -972,6 +972,9 @@ ir3_setup_used_key(struct ir3_shader *shader)
          key->rasterflat = true;
       }
 
+      /* EXT_YUV_target output to NV21 needs U and V swapped. */
+      key->yuv_vu = info->fs.yuv_color;
+
       /* Only used for deciding on behavior of
        * nir_intrinsic_load_barycentric_sample and the centroid demotion
        * on older HW.

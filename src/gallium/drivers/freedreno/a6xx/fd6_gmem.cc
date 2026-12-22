@@ -1707,6 +1707,13 @@ emit_subpass_clears(struct fd_batch *batch, fd_cs &cs, struct fd_batch_subpass *
              * falls through below.
              */
             if (fd_format_is_planar_yuv(pfmt)) {
+               /* NV21 is rendered as NV12 with V, U in the chroma plane. */
+               if (pfmt == PIPE_FORMAT_NV21) {
+                  uint8_t t = u;
+                  u = v;
+                  v = t;
+               }
+
                /* UBWC needs the 2-plane format; linear uses whatever the
                 * format table maps this YUV format to.
                 */
@@ -2313,8 +2320,10 @@ emit_sysmem_clears(fd_cs &cs, struct fd_batch *batch, struct fd_batch_subpass *s
 
             union pipe_color_union uv_color;
             memset(&uv_color, 0, sizeof(uv_color));
-            uv_color.f[0] = color.f[1];
-            uv_color.f[1] = color.f[2];
+            /* NV21 stores V before U. */
+            bool vu = psurf->format == PIPE_FORMAT_NV21;
+            uv_color.f[0] = color.f[vu ? 2 : 1];
+            uv_color.f[1] = color.f[vu ? 1 : 2];
 
             fd6_clear_surface<CHIP>(ctx, cs, &uv_surf, &uv_box, &uv_color, 0);
          } else {

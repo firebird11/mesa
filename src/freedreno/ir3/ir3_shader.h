@@ -451,6 +451,11 @@ struct ir3_shader_key {
           * used on A5xx so VS and FS share SB4_SSBO without colliding.
           */
          unsigned uav_base : 5;
+
+         /* The FS outputs EXT_YUV_target YUV color to an NV21 render target,
+          * which the hardware writes in NV12 (U, V) order: swap U and V.
+          */
+         unsigned yuv_vu : 1;
       };
       uint32_t global;
    };
@@ -521,6 +526,9 @@ ir3_shader_key_changes_fs(struct ir3_shader_key *key,
    }
 
    if (last_key->rasterflat != key->rasterflat)
+      return true;
+
+   if (last_key->yuv_vu != key->yuv_vu)
       return true;
 
    if (last_key->ucp_enables != key->ucp_enables)

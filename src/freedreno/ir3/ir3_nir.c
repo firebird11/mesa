@@ -1600,6 +1600,38 @@ ir3_nir_set_threadsize(struct ir3_shader_variant *v, const nir_shader *s)
    }
 }
 
+static bool
+swap_yuv_output_uv(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_store_output)
+      return false;
+
+   unsigned loc = nir_intrinsic_io_semantics(intr).location;
+   if (loc != FRAG_RESULT_COLOR && loc < FRAG_RESULT_DATA0)
+      return false;
+
+   nir_def *val = intr->src[0].ssa;
+   unsigned wrmask = nir_intrinsic_write_mask(intr);
+   unsigned comp = nir_intrinsic_component(intr);
+
+   /* Scalar store of U or V: write it to the other component. */
+   if (val->num_components == 1) {
+      if (comp != 1 && comp != 2)
+         return false;
+      nir_intrinsic_set_component(intr, 3 - comp);
+      return true;
+   }
+
+   assert(comp == 0 && val->num_components >= 3 && (wrmask & 0x6) == 0x6);
+   if (comp != 0 || val->num_components < 3 || (wrmask & 0x6) != 0x6)
+      return false;
+
+   static const unsigned swiz[4] = {0, 2, 1, 3};
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_src_rewrite(&intr->src[0], nir_swizzle(b, val, swiz, val->num_components));
+   return true;
+}
+
 void
 ir3_nir_lower_variant(struct ir3_shader_variant *so,
                       const struct ir3_shader_nir_options *options,
@@ -1656,6 +1688,10 @@ ir3_nir_lower_variant(struct ir3_shader_variant *so,
    if (lower_ucp_vs(so)) {
       progress |= OPT(s, nir_lower_clip_vs, so->key.ucp_enables, false, true, NULL);
    } else if (s->info.stage == MESA_SHADER_FRAGMENT) {
+      if (so->key.yuv_vu && s->info.fs.yuv_color)
+         progress |= nir_shader_intrinsics_pass(s, swap_yuv_output_uv,
+                                                nir_metadata_control_flow,
+                                                NULL);
       if (so->key.ucp_enables && !so->compiler->has_clip_cull)
          progress |= OPT(s, nir_lower_clip_fs, so->key.ucp_enables, true, true);
    }
