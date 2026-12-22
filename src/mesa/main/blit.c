@@ -527,6 +527,9 @@ do_blit_framebuffer(struct gl_context *ctx,
    blit.alpha_blend = false;
 
    if (mask & GL_COLOR_BUFFER_BIT) {
+      if (drawFB == ctx->WinSysDrawBuffer)
+         st_window_bg_written(st);
+
       struct gl_renderbuffer_attachment *srcAtt =
          &readFB->Attachment[readFB->_ColorReadBufferIndex];
       GLuint i;

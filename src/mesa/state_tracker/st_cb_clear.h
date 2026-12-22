@@ -43,5 +43,7 @@ st_destroy_clear(struct st_context *st);
 
 void st_Clear(struct gl_context *ctx, GLbitfield mask);
 
+void st_clear_window_black(struct gl_context *ctx);
+
 #endif /* ST_CB_CLEAR_H */
 

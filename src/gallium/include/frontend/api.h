@@ -200,6 +200,7 @@ struct st_config_options
    bool ignore_map_invalidate_buffer;
    bool zero_invalidated_buffers;
    bool ignore_discard_framebuffer;
+   bool clear_invalidated_window;
    bool force_integer_tex_nearest;
    bool force_gl_map_buffer_synchronized;
    bool force_gl_depth_component_type_int;

@@ -72,6 +72,7 @@ u_driconf_fill_st_options(struct st_config_options *options,
    query_bool_option(ignore_map_invalidate_buffer);
    query_bool_option(zero_invalidated_buffers);
    query_bool_option(ignore_discard_framebuffer);
+   query_bool_option(clear_invalidated_window);
    query_bool_option(force_gl_map_buffer_synchronized);
    query_bool_option(force_gl_depth_component_type_int);
    query_bool_option(transcode_etc);

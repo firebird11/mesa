@@ -54,6 +54,7 @@
 #include "api_exec_decl.h"
 
 #include "util/u_memory.h"
+#include "state_tracker/st_cb_clear.h"
 #include "state_tracker/st_cb_eglimage.h"
 #include "state_tracker/st_context.h"
 #include "state_tracker/st_format.h"
@@ -5928,6 +5929,11 @@ discard_framebuffer(struct gl_context *ctx, struct gl_framebuffer *fb,
    }
 
    discard_attachments(ctx, fb, mask);
+
+   if (unlikely(ctx->st_opts->clear_invalidated_window) &&
+       fb == ctx->DrawBuffer && _mesa_is_winsys_fbo(fb) &&
+       (mask & BITFIELD_BIT(BUFFER_BACK_LEFT)))
+      st_clear_window_black(ctx);
 }
 
 void GLAPIENTRY

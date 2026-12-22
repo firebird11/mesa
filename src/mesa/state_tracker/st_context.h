@@ -121,6 +121,12 @@ struct st_zombie_shader_node
 
 typedef void (*st_update_func_t)(struct st_context *st);
 
+enum st_window_state {
+   ST_WINDOW_OTHER,
+   ST_WINDOW_INVALIDATED, /**< color invalidated, frame just started */
+   ST_WINDOW_CLEARED,     /**< color cleared in this frame */
+};
+
 struct st_context
 {
    struct gl_context *ctx;
@@ -326,6 +332,14 @@ struct st_context
       void *vs_layered;
       void *gs_layered;
    } clear;
+
+   /** for the clear_invalidated_window driconf option */
+   struct {
+      struct pipe_resource *copy; /**< window color before the UI was drawn */
+      bool valid;
+      enum st_window_state state;
+      unsigned work; /**< work_counter when state was set */
+   } window_bg;
 
    /* For gl(Compressed)Tex(Sub)Image */
    struct {
@@ -538,6 +552,14 @@ st_context_apply_scheduler_policy(struct st_context *st)
                                  cpu);
       }
    }
+}
+
+/* The window got new content: the kept background must not cover it. */
+static inline void
+st_window_bg_written(struct st_context *st)
+{
+   if (st->window_bg.state == ST_WINDOW_INVALIDATED)
+      st->window_bg.state = ST_WINDOW_OTHER;
 }
 
 static inline void

@@ -799,8 +799,12 @@ st_context_flush(struct st_context *st, unsigned flags,
 
    MESA_TRACE_FUNC();
 
-   if (flags & ST_FLUSH_END_OF_FRAME)
+   if (flags & ST_FLUSH_END_OF_FRAME) {
       pipe_flags |= PIPE_FLUSH_END_OF_FRAME;
+      /* the next frame has another window buffer */
+      if (st->window_bg.state == ST_WINDOW_CLEARED)
+         st->window_bg.state = ST_WINDOW_OTHER;
+   }
    if (flags & ST_FLUSH_FENCE_FD)
       pipe_flags |= PIPE_FLUSH_FENCE_FD;
 

@@ -41,6 +41,8 @@
 #include "main/macros.h"
 #include "main/glformats.h"
 #include "main/renderbuffer.h"
+#include "main/state.h"
+#include "util/u_atomic.h"
 #include "program/prog_instruction.h"
 #include "st_context.h"
 #include "st_atom.h"
@@ -99,6 +101,7 @@ st_destroy_clear(struct st_context *st)
       st->pipe->delete_gs_state(st->pipe, st->clear.gs_layered);
       st->clear.gs_layered = NULL;
    }
+   pipe_resource_reference(&st->window_bg.copy, NULL);
 }
 
 
@@ -398,6 +401,84 @@ is_stencil_masked(struct gl_context *ctx, struct gl_renderbuffer *rb)
    return (ctx->Stencil.WriteMask[0] & stencilMax) != stencilMax;
 }
 
+/**
+ * CODM draws a menu background once and expects it to stay in the window, but
+ * also invalidates the window in every frame. With anti-aliasing on it keeps
+ * the background in a texture of its own; do the same for it here:
+ * - color clear, a few draws, depth/stencil clear (the UI follows): keep a copy
+ * - invalidate, depth/stencil clear, no color clear: put the copy back
+ */
+static void
+update_window_background(struct gl_context *ctx, GLbitfield mask)
+{
+   struct st_context *st = st_context(ctx);
+   const struct gl_framebuffer *fb = ctx->DrawBuffer;
+
+   if (!_mesa_is_winsys_fbo(fb) || fb->_NumColorDrawBuffers != 1 ||
+       fb->_ColorDrawBufferIndexes[0] != BUFFER_BACK_LEFT)
+      return;
+
+   struct gl_renderbuffer *rb = fb->Attachment[BUFFER_BACK_LEFT].Renderbuffer;
+   struct pipe_resource *window = rb->texture;
+   if (!window || window->nr_samples > 1)
+      return;
+
+   if (mask & BUFFER_BIT_BACK_LEFT) {
+      if (!is_scissor_enabled(ctx, rb)) {
+         st->window_bg.valid = false;
+         st->window_bg.state = ST_WINDOW_CLEARED;
+         st->window_bg.work = st->work_counter;
+      } else {
+         st_window_bg_written(st);
+      }
+      return;
+   }
+
+   /* The UI starts with a clear of all depth and stencil. */
+   const GLbitfield ds = BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL;
+   if ((mask & ds) != ds || is_scissor_enabled(ctx, rb))
+      return;
+
+   const unsigned state = st->window_bg.state;
+   const unsigned draws = st->work_counter - st->window_bg.work;
+   st->window_bg.state = ST_WINDOW_OTHER;
+
+   struct pipe_resource *copy = st->window_bg.copy;
+   const bool fits = copy && copy->format == window->format &&
+                     copy->width0 == window->width0 &&
+                     copy->height0 == window->height0;
+   struct pipe_box box;
+   u_box_2d(0, 0, window->width0, window->height0, &box);
+
+   if (state == ST_WINDOW_INVALIDATED) {
+      if (draws == 0 && st->window_bg.valid && fits)
+         st->pipe->resource_copy_region(st->pipe, window, 0, 0, 0, 0, copy, 0, &box);
+   } else if (state == ST_WINDOW_CLEARED && draws <= 16) {
+      /* shortcut: 3D scenes (many draws) are not kept, the copy would cost time
+       * in every frame of a match. Raise the limit if such a page turns black.
+       */
+      if (!fits) {
+         const struct pipe_resource templ = {
+            .target = PIPE_TEXTURE_2D,
+            .format = window->format,
+            .width0 = window->width0,
+            .height0 = window->height0,
+            .depth0 = 1,
+            .array_size = 1,
+            .bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET,
+         };
+         pipe_resource_reference(&st->window_bg.copy, NULL);
+         st->window_bg.copy = copy =
+            st->screen->resource_create(st->screen, &templ);
+         if (!copy)
+            return;
+      }
+      st->pipe->resource_copy_region(st->pipe, copy, 0, 0, 0, 0, window, 0, &box);
+      st->window_bg.valid = true;
+   }
+}
+
+
 void
 st_Clear(struct gl_context *ctx, GLbitfield mask)
 {
@@ -419,6 +500,9 @@ st_Clear(struct gl_context *ctx, GLbitfield mask)
    /* This makes sure the pipe has the latest scissor, etc values */
    ST_PIPELINE_CLEAR_STATE_MASK(pipeline_mask);
    st_validate_state(st, pipeline_mask);
+
+   if (unlikely(ctx->st_opts->clear_invalidated_window))
+      update_window_background(ctx, mask);
 
    if (mask & BUFFER_BITS_COLOR) {
       for (i = 0; i < ctx->DrawBuffer->_NumColorDrawBuffers; i++) {
@@ -548,4 +632,42 @@ st_Clear(struct gl_context *ctx, GLbitfield mask)
    }
    if (mask & BUFFER_BIT_ACCUM)
       _mesa_clear_accum_buffer(ctx);
+}
+
+
+/**
+ * Clear the back buffer of the bound window to black, regardless of scissor
+ * and color mask. Does nothing once the current frame has been drawn to.
+ * update_window_background() can replace the black with a kept background.
+ */
+void
+st_clear_window_black(struct gl_context *ctx)
+{
+   struct st_context *st = st_context(ctx);
+   const union pipe_color_union black = { .f = { 0.0f, 0.0f, 0.0f, 1.0f } };
+
+   FLUSH_VERTICES(ctx, 0, 0);
+   if (ctx->NewState)
+      _mesa_update_clear_state(ctx);
+
+   const struct gl_framebuffer *fb = ctx->DrawBuffer;
+   if (fb->_Status != GL_FRAMEBUFFER_COMPLETE_EXT ||
+       fb->_NumColorDrawBuffers != 1 ||
+       fb->_ColorDrawBufferIndexes[0] != BUFFER_BACK_LEFT)
+      return;
+
+   /* a swap changes the drawable's stamp, the first draw or clear syncs ours */
+   if (fb->drawable_stamp == p_atomic_read(&fb->drawable->stamp))
+      return;
+
+   st_flush_bitmap_cache(st);
+   st_invalidate_readpix_cache(st);
+
+   ST_PIPELINE_CLEAR_STATE_MASK(pipeline_mask);
+   st_validate_state(st, pipeline_mask);
+
+   st->pipe->clear(st->pipe, PIPE_CLEAR_COLOR0, ~0u, 0, NULL, &black, 0.0, 0);
+
+   st->window_bg.state = ST_WINDOW_INVALIDATED;
+   st->window_bg.work = st->work_counter;
 }
