@@ -45,7 +45,10 @@ LLVM_VERSION_MAJOR = $(shell \
 
 # ro.hardware.egl / ro.hardware.vulkan name the libraries; a board can
 # install Mesa under another name (e.g. adreno) with BOARD_MESA3D_EGL_LIB_SUFFIX
-# and BOARD_MESA3D_VK_LIB_SUFFIX_<driver>. The meson output names stay.
+# and BOARD_MESA3D_VK_LIB_SUFFIX_<driver>. EGL and GLES are built under that
+# name, so their soname is not libEGL.so/libGLESv*.so: in an app the driver sits
+# in the sphal namespace, and vendor libraries that need the system libEGL.so
+# would otherwise be bound to it. The Vulkan output name stays.
 MESA_EGL_LIB_SUFFIX := $(or $(BOARD_MESA3D_EGL_LIB_SUFFIX),mesa)
 
 MESA_VK_LIB_SUFFIX_amd := radeon
