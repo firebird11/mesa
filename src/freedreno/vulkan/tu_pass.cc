@@ -555,6 +555,19 @@ tu_render_pass_calc_views(struct tu_render_pass *pass)
    pass->num_views = util_last_bit(view_mask);
 }
 
+/* Written by draws, and not only by a resolve. */
+static bool
+is_color_attachment(const VkRenderPassCreateInfo2 *info, uint32_t att)
+{
+   for (uint32_t i = 0; i < info->subpassCount; i++) {
+      for (uint32_t j = 0; j < info->pSubpasses[i].colorAttachmentCount; j++) {
+         if (info->pSubpasses[i].pColorAttachments[j].attachment == att)
+            return true;
+      }
+   }
+   return false;
+}
+
 /* If there are any multisample attachments with a load op other than
  * clear/don't-care/none and store op other than don't-care/none, then we'd
  * have to load/store a scaled multisample image which doesn't make much
@@ -1158,6 +1171,13 @@ tu_CreateRenderPass2(VkDevice _device,
                          pCreateInfo->pAttachments[i].stencilLoadOp,
                          pCreateInfo->pAttachments[i].storeOp,
                          pCreateInfo->pAttachments[i].stencilStoreOp);
+
+      if (unlikely(device->instance->drirc.debug.dont_care_as_clear) &&
+          pCreateInfo->pAttachments[i].loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE &&
+          is_color_attachment(pCreateInfo, i)) {
+         att->clear_mask = VK_IMAGE_ASPECT_COLOR_BIT;
+         att->clear_black = true;
+      }
    }
 
    uint32_t subpass_attachment_count = 0;
@@ -1403,6 +1423,9 @@ tu_CreateRenderPass2(VkDevice _device,
 
    tu_render_pass_add_implicit_deps(pass, pCreateInfo);
 
+   if (unlikely(device->instance->drirc.debug.dont_care_as_clear))
+      tu_window_bg_create_pass(device, pCreateInfo, pAllocator, pass);
+
    *pRenderPass = tu_render_pass_to_handle(pass);
 
    return VK_SUCCESS;
@@ -1424,6 +1447,9 @@ tu_DestroyRenderPass(VkDevice _device,
 
    if (!_pass)
       return;
+
+   if (pass->keep_pass)
+      tu_DestroyRenderPass(_device, pass->keep_pass, pAllocator);
 
    vk_free2(&device->vk.alloc, pAllocator, pass->subpass_attachments);
    vk_object_free(&device->vk, pAllocator, pass);

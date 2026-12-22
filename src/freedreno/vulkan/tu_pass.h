@@ -102,6 +102,8 @@ struct tu_render_pass_attachment
    VkSampleCountFlagBits samples;
    uint32_t cpp;
    VkImageAspectFlags clear_mask;
+   /* The driver added the clear, ignore the clear value of the application. */
+   bool clear_black;
 
    /* All views that are used with the attachment in all subpasses. Used to
     * determine which views to apply loadOp/storeOp to.
@@ -168,6 +170,10 @@ struct tu_render_pass
    bool has_msrtss;
 
    bool warn_fdm_force_disabled;
+
+   /* tu_window_bg: the same pass with LOAD_OP_LOAD for color */
+   VkRenderPass keep_pass;
+   bool keep_after_clear;
 
    struct tu_subpass_barrier end_barrier;
    struct tu_subpass subpasses[0];

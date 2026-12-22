@@ -63,6 +63,7 @@ libtu_files = files(
   'tu_subsampled_image.cc',
   'tu_tile_config.cc',
   'tu_util.cc',
+  'tu_window_bg.cc',
   'tu5_clear_blit.cc',
   'tu5_cmd.cc',
   'tu5_formats.cc',

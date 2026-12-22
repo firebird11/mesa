@@ -32,6 +32,7 @@
 #include "tu_queue.h"
 #include "tu_suballoc.h"
 #include "tu_util.h"
+#include "tu_window_bg.h"
 
 /* queue types */
 #define TU_QUEUE_GENERAL 0
@@ -333,6 +334,8 @@ struct tu_device
    struct vk_pipeline_cache *mem_cache;
 
    struct vk_meta_device meta;
+
+   struct tu_window_bg window_bg;
 
    struct nir_shader *float32_shader;
    struct nir_shader *float64_shader;

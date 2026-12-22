@@ -517,6 +517,8 @@ struct tu_cmd_state
 
    struct tu_render_pass_state rp;
 
+   struct tu_window_bg_pass window_bg;
+
    struct vk_render_pass_state vk_rp;
    struct vk_multiview_state vk_mv;
    struct vk_vertex_input_state vi;

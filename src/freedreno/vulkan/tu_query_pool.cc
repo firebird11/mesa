@@ -1466,6 +1466,10 @@ tu_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
    assert(query < pool->size);
 
+   /* tu_window_bg must not split the pass inside the query */
+   if (cmdbuf->state.pass)
+      cmdbuf->state.window_bg.keep_pass = VK_NULL_HANDLE;
+
    switch (pool->vk.query_type) {
    case VK_QUERY_TYPE_OCCLUSION:
       /* In freedreno, there is no implementation difference between

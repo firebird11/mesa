@@ -3511,6 +3511,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
    }
 
    *pDevice = tu_device_to_handle(device);
+   tu_window_bg_init(device);
+
    return VK_SUCCESS;
 
 fail_timeline_cond:
@@ -3573,6 +3575,8 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
 
    if (!device)
       return;
+
+   tu_window_bg_finish(device);
 
    tu_memory_trace_finish(device);
 

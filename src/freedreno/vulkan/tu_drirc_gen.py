@@ -24,7 +24,10 @@ def declare_options():
     debug_options = [
         B("tu_dont_care_as_load", False,
           "Treat VK_ATTACHMENT_LOAD_OP_DONT_CARE as LOAD_OP_LOAD, workaround on tiler GPUs for games that confuse these two load ops",
-          c_name="dont_care_as_load")
+          c_name="dont_care_as_load"),
+        B("tu_dont_care_as_clear", False,
+          "Clear color attachments with VK_ATTACHMENT_LOAD_OP_DONT_CARE to black, workaround on tiler GPUs for games that do not draw all pixels",
+          c_name="dont_care_as_clear"),
     ]
 
     perf_options = [

@@ -7872,6 +7872,15 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
       return;
    }
 
+   VkRenderPassBeginInfo keep_begin;
+   if (unlikely(cmd->device->instance->drirc.debug.dont_care_as_clear) &&
+       tu_window_bg_begin(cmd, pRenderPassBegin)) {
+      keep_begin = *pRenderPassBegin;
+      keep_begin.renderPass =
+         tu_render_pass_from_handle(pRenderPassBegin->renderPass)->keep_pass;
+      pRenderPassBegin = &keep_begin;
+   }
+
    cmd->state.adv_blend_dst_dirty = true;
 
    VK_FROM_HANDLE(tu_render_pass, pass, pRenderPassBegin->renderPass);
@@ -7948,6 +7957,14 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
          if (att->remapped_clear_att != VK_ATTACHMENT_UNUSED)
             idx = att->remapped_clear_att;
          cmd->state.clear_values[idx] = pRenderPassBegin->pClearValues[i];
+      }
+
+      for (unsigned i = 0; i < pass->user_attachment_count; i++) {
+         const struct tu_render_pass_attachment *att = &pass->attachments[i];
+         const uint32_t idx = att->remapped_clear_att != VK_ATTACHMENT_UNUSED ?
+                              att->remapped_clear_att : i;
+         if (unlikely(att->clear_black))
+            cmd->state.clear_values[idx] = { .color = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } } };
       }
    }
 
@@ -11117,6 +11134,8 @@ tu_CmdEndRenderPass2(VkCommandBuffer commandBuffer,
       vk_common_CmdEndRenderPass2(commandBuffer, pSubpassEndInfo);
       return;
    }
+
+   cmd_buffer->state.window_bg.keep_pass = VK_NULL_HANDLE;
 
    const VkRenderPassFragmentDensityMapOffsetEndInfoEXT *fdm_offset_info =
       vk_find_struct_const(pSubpassEndInfo->pNext,

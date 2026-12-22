@@ -5496,6 +5496,9 @@ tu_CmdClearAttachments(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
 
+   if (unlikely(cmd->state.window_bg.keep_pass))
+      tu_window_bg_save(cmd, attachmentCount, pAttachments, rectCount, pRects);
+
    for (uint32_t i = 0; i < attachmentCount; i++) {
       if (pAttachments[i].aspectMask &
           (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
