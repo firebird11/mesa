@@ -462,12 +462,13 @@ __fd_gmem_destroy(struct fd_gmem_stateobj *gmem)
 }
 
 /* Calculate LCM of tile alignment and UV stride alignment for YUV formats.
- * UV plane stride must be 64-byte aligned; bin_w must be multiple of both
- * tile_align_w (GMEM tiling) and 64/cpp (UV stride requirement). */
+ * bin_w must be a multiple of both tile_align_w (GMEM tiling) and 128/cpp:
+ * on a640 a planar YUV render pass whose bins are an odd multiple of 64
+ * pixels wide (eg. 704) faults the GPU. */
 static uint32_t
 fd_yuv_tile_align_w(struct fd_screen *screen, unsigned cpp)
 {
-   uint32_t pitch_align_px = DIV_ROUND_UP(64, MAX2(cpp, 1));
+   uint32_t pitch_align_px = DIV_ROUND_UP(128, MAX2(cpp, 1));
    uint32_t a = screen->info->tile_align_w;
    uint32_t b = pitch_align_px;
 
